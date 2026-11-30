@@ -176,6 +176,13 @@ class ZoneStateModel(BaseModel):
     casualty_ids_under_care: list[str] = Field(default_factory=list)
 
 
+class SensorStateModel(BaseModel):
+    regime: str
+    range: int
+    cone_angle_degrees: float
+    visible_cells_by_agent: dict[str, list[CoordinateModel]] = Field(default_factory=dict)
+
+
 class StateSnapshotModel(BaseModel):
     tick: int
     temporal_constraint: TemporalConstraintStateModel | None = None
@@ -187,6 +194,7 @@ class StateSnapshotModel(BaseModel):
     casualties: dict[str, CasualtyStateModel]
     buildings: dict[str, BuildingStateModel]
     zones: list[ZoneStateModel] = Field(default_factory=list)
+    perception: SensorStateModel
     grid_cells: list[GridCellStateModel] = Field(default_factory=list)
     events: list[EventModel] = Field(default_factory=list)
 
@@ -213,3 +221,25 @@ class LoadScenarioFromPathRequest(BaseModel):
 
 class LoadScenarioRequest(BaseModel):
     scenario: ScenarioDefinition
+
+
+class GenerateScenarioRequest(BaseModel):
+    grid_size: int = Field(default=10, ge=2, le=50)
+    z_depth: int = Field(default=3, ge=1, le=10)
+    agent_count: int = Field(default=2, ge=1, le=100)
+    seed: int | None = 42
+    building_density: float = Field(default=0.08, ge=0.0, le=1.0)
+    hazard_density: float = Field(default=0.04, ge=0.0, le=1.0)
+    casualty_density: float = Field(default=0.06, ge=0.0, le=1.0)
+    debris_density: float = Field(default=0.05, ge=0.0, le=1.0)
+
+
+class TrainingStartRequest(BaseModel):
+    name: str = Field(default="sarsim_dqn", min_length=1, max_length=80)
+    episodes: int = Field(default=250, ge=1, le=100_000)
+    max_steps: int = Field(default=240, ge=10, le=10_000)
+    grid_size: int = Field(default=10, ge=4, le=20)
+    seed: int = 42
+    hidden_size: int = Field(default=128, ge=16, le=1024)
+    batch_size: int = Field(default=64, ge=8, le=1024)
+    learning_rate: float = Field(default=0.0005, gt=0.0, le=0.1)
