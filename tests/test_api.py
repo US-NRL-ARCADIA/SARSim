@@ -119,6 +119,7 @@ def test_ui_exposes_keyboard_controls_scenario_picker_and_map_legend() -> None:
     assert "Gymnasium API" not in index_html
     assert "Load demo" not in app_js
     assert 'data-command="init"' not in app_js
+    assert 'post("/init/dev")' not in app_js
     assert "loadedScenario" not in app_js
     assert 'post("/scenario/reset")' in app_js
     assert 'post("/reset")' not in app_js
@@ -440,6 +441,73 @@ def test_init_dev_restarts_an_ended_mission_from_clean_state() -> None:
         "actor_id": "A1",
         "action_type": "MOVE_FORWARD",
     }]}).status_code == 200
+
+
+def test_gui_startup_preserves_completed_api_mission() -> None:
+    scenario = {
+        "grid": {"N": 4, "Z": 1, "cells": [], "smoke": []},
+        "agents": [{
+            "id": "A1",
+            "coord": {"x": 1, "y": 1, "z": 0},
+            "orientation": "SOUTH",
+            "agent_class": "UGV",
+        }],
+        "casualties": [{
+            "id": "C1",
+            "coord": {"x": 1, "y": 2, "z": 0},
+            "health": 80.0,
+            "decay_rate": 0.0,
+            "is_covered": False,
+            "triage_state": "UNKNOWN",
+            "transport_status": "ON_GROUND",
+            "living_state": "ALIVE",
+        }],
+        "zones": [{
+            "id": "H1",
+            "zone_type": "FIELD_HOSPITAL",
+            "cells": [{"x": 1, "y": 1, "z": 0}],
+        }],
+        "objectives": {"temporal_constraint": {
+            "type": "rescue_count",
+            "target_count": 1,
+            "deadline_cycles": 20,
+        }},
+    }
+    assert client.post("/scenario/load", json={"scenario": scenario}).status_code == 200
+
+    actions = [
+        ("TRIAGE", "C1"),
+        ("LOAD_CASUALTY", "C1"),
+        *(("TURN_RIGHT", None),) * 7,
+        ("TRANSFER_CASUALTY", None),
+    ]
+    for index, (action_type, casualty_id) in enumerate(actions, 1):
+        action = {
+            "action_id": f"rescue-{index}",
+            "actor_id": "A1",
+            "action_type": action_type,
+        }
+        if casualty_id is not None:
+            action["target_casualty_id"] = casualty_id
+        assert client.post("/actions", json={"actions": [action]}).status_code == 200
+        assert client.post("/step", json={"ticks": 1}).status_code == 200
+
+    before_gui_load = client.get("/state").json()
+    assert before_gui_load["tick"] == 10
+    assert before_gui_load["temporal_constraint"]["rescued_count"] == 1
+    assert before_gui_load["temporal_constraint"]["cycles_remaining"] == 10
+    assert before_gui_load["zones"][0]["casualty_count_under_care"] == 1
+    assert before_gui_load["events"]
+
+    # These are all requests issued by app.js on initial page load. They must
+    # remain read-only so opening the GUI cannot alter an API-driven mission.
+    assert client.get("/scenarios").status_code == 200
+    assert client.get("/training/status").status_code == 200
+    assert client.get("/agents").status_code == 200
+    assert client.get("/state").status_code == 200
+    assert client.get("/scenario/current").status_code == 200
+
+    assert client.get("/state").json() == before_gui_load
 
 
 def test_current_scenario_can_be_validated_without_replacing_state() -> None:
