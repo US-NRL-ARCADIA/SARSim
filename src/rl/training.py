@@ -11,28 +11,38 @@ import numpy as np
 
 from src.core.casualties import LivingState
 from src.core.engine import SimulationEngine
+from src.core.perception import SensorConfig, SensorRegime
 from src.utils.generator import generate_scenario
 from src.utils.serializer import build_engine_from_scenario_definition
 
 from .dqn import (
     ACTION_COUNT,
     ACTION_NAMES,
+    AGENTS_DIR,
+    OBSERVATION_CONTRACT,
+    OBSERVATION_RADIUS,
     CheckpointMetadata,
     DQNPolicy,
     ReplayBuffer,
     backend_status,
+    checkpoint_path,
+    checkpoint_summary,
     encode_engine,
     heuristic_action,
     require_training_modules,
 )
+from .team import TEAM_CONTRACT, TeamPolicy
+from .team_training import load_team, train_team
 
 
 @dataclass(frozen=True)
 class TrainingConfig:
     name: str = "sarsim_dqn"
+    algorithm: str = "dqn"
     episodes: int = 250
     max_steps: int = 240
     grid_size: int = 10
+    min_grid_size: int = 6
     seed: int = 42
     hidden_size: int = 128
     batch_size: int = 64
@@ -49,12 +59,18 @@ class TrainingConfig:
             not (character.isalnum() or character in "-_") for character in self.name
         ):
             raise ValueError("name may contain only letters, numbers, '-' and '_'")
+        if self.algorithm not in ("dqn", "team_q"):
+            raise ValueError("Choose dqn or team_q")
+        if self.algorithm == "team_q" and self.min_grid_size < 6:
+            raise ValueError("Team exercises require a minimum grid size of 6")
         if not 1 <= self.episodes <= 100_000:
             raise ValueError("episodes must be in [1, 100000]")
         if not 10 <= self.max_steps <= 10_000:
             raise ValueError("max_steps must be in [10, 10000]")
         if not 4 <= self.grid_size <= 20:
             raise ValueError("grid_size must be in [4, 20]")
+        if not 4 <= self.min_grid_size <= self.grid_size:
+            raise ValueError("min_grid_size must be in [4, grid_size]")
         if not 16 <= self.hidden_size <= 1024:
             raise ValueError("hidden_size must be in [16, 1024]")
         if not 8 <= self.batch_size <= 1024:
@@ -64,13 +80,13 @@ class TrainingConfig:
 
 
 class TrainingManager:
-    """Own one background MLX training job and its browser-facing metrics."""
+    """Own one background training job and its browser-facing metrics."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._active_policy: DQNPolicy | None = None
+        self._active_policy: DQNPolicy | TeamPolicy | None = None
         self._active_name: str | None = None
         self._status: dict[str, Any] = {
             "state": "idle",
@@ -92,7 +108,7 @@ class TrainingManager:
 
     def start(self, config: TrainingConfig) -> dict[str, Any]:
         config.validate()
-        if not bool(backend_status()["available"]):
+        if config.algorithm == "dqn" and not bool(backend_status()["available"]):
             raise RuntimeError(str(backend_status()["device"]))
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -105,13 +121,13 @@ class TrainingManager:
                 "backend": backend_status(),
                 "history": [],
                 "checkpoint": None,
-                "message": "Initializing replay buffer on MLX",
+                "message": "Starting rescue team training" if config.algorithm == "team_q" else "Initializing replay buffer on MLX",
                 "config": asdict(config),
             }
             self._thread = threading.Thread(
                 target=self._run,
                 args=(config,),
-                name="sarsim-mlx-training",
+                name="sarsim-training",
                 daemon=True,
             )
             self._thread.start()
@@ -125,33 +141,46 @@ class TrainingManager:
         return self.status()
 
     def activate(self, name: str) -> dict[str, Any]:
-        policy = DQNPolicy.load(name)
+        path = checkpoint_path(name)
+        policy = load_team(path) if checkpoint_summary(path)["observation_contract"] == TEAM_CONTRACT else DQNPolicy.load(name)
         with self._lock:
             self._active_policy = policy
             self._active_name = name
-        return {"status": "ok", "active_agent": name, "grid_size": policy.grid_size}
+        return {
+            "status": "ok",
+            "active_agent": name,
+            "board_size_independent": policy.board_size_independent,
+            "observation_contract": policy.observation_contract,
+            "grid_size": policy.grid_size,
+        }
 
     def step_active(self, engine: SimulationEngine) -> dict[str, object]:
         with self._lock:
             policy = self._active_policy
             name = self._active_name
-        if policy is None:
-            raise RuntimeError("activate a trained agent before running it")
-        result = policy.step_engine(engine)
+            if policy is None:
+                raise RuntimeError("activate a trained agent before running it")
+            result = policy.step_engine(engine)
         result["agent"] = name
         return result
 
     def _run(self, config: TrainingConfig) -> None:
         try:
-            checkpoint = train_dqn(config, self._record_metric, self._stop_event)
+            if config.algorithm == "team_q":
+                AGENTS_DIR.mkdir(parents=True, exist_ok=True)
+                checkpoint = train_team(AGENTS_DIR / f"{config.name}.json", config.episodes, config.seed,
+                                        tuple(range(config.min_grid_size, config.grid_size + 1)),
+                                        config.max_steps, self._record_metric, self._stop_event)
+            else:
+                checkpoint = train_dqn(config, self._record_metric, self._stop_event)
             with self._lock:
                 stopped = self._stop_event.is_set()
                 self._status["state"] = "stopped" if stopped else "completed"
                 self._status["checkpoint"] = checkpoint
                 self._status["message"] = (
-                    "Training stopped; latest policy saved"
-                    if stopped
-                    else "Training complete; checkpoint ready"
+                    "Training stopped before the first completed episode" if stopped and not checkpoint else
+                    "Training stopped; latest policy saved" if stopped else
+                    "Training complete; checkpoint ready"
                 )
         except Exception as exc:  # noqa: BLE001 - preserve failures from a daemon thread.
             with self._lock:
@@ -166,7 +195,7 @@ class TrainingManager:
                 del history[:-500]
             self._status["state"] = "running"
             self._status["episode"] = metric["episode"]
-            self._status["message"] = "Training DQN on generated solvable levels"
+            self._status["message"] = "Training on rescue exercises"
 
 
 def train_dqn(
@@ -178,7 +207,7 @@ def train_dqn(
     mlx, neural, optimizers = require_training_modules()
     rng = random.Random(config.seed)
     np.random.seed(config.seed)
-    policy = DQNPolicy(config.grid_size, config.hidden_size, config.seed)
+    policy = DQNPolicy(config.hidden_size, config.seed)
     target = type(policy.model)(policy.input_size, config.hidden_size, ACTION_COUNT)
     target.update(policy.model.parameters())
     mlx.eval(target.parameters())
@@ -310,7 +339,10 @@ def train_dqn(
         name=config.name,
         algorithm="DQN",
         backend="mlx-metal",
-        grid_size=config.grid_size,
+        observation_contract=OBSERVATION_CONTRACT,
+        sensor_range=OBSERVATION_RADIUS,
+        training_grid_sizes=tuple(range(config.min_grid_size, config.grid_size + 1)),
+        board_size_independent=True,
         input_size=policy.input_size,
         hidden_size=config.hidden_size,
         action_names=ACTION_NAMES,
@@ -321,16 +353,18 @@ def train_dqn(
         held_out_living_rescue_rate=held_out["living_rescue_rate"],
         held_out_success_rate=held_out["success_rate"],
         description=(
-            "Planner-guided utilitarian DQN: +100 living rescue, -100 casualty "
-            "death, small time/health penalties. Trained on solvable levels."
+            "Board-independent, planner-guided utilitarian DQN using a fixed "
+            "egocentric partial observation. Living rescues dominate reward."
         ),
     )
     return policy.save(metadata)
 
 
 def _training_engine(config: TrainingConfig, episode: int) -> SimulationEngine:
+    episode_rng = random.Random(config.seed + episode)
+    grid_size = episode_rng.randint(config.min_grid_size, config.grid_size)
     scenario = generate_scenario(
-        grid_size=config.grid_size,
+        grid_size=grid_size,
         z_depth=1,
         building_density=0.08,
         hazard_density=0.04,
@@ -340,6 +374,12 @@ def _training_engine(config: TrainingConfig, episode: int) -> SimulationEngine:
         agent_count=1,
     )
     engine = build_engine_from_scenario_definition(scenario)
+    regime = episode_rng.choice((SensorRegime.FOV_CONE, SensorRegime.MINIGRID_3))
+    engine.sensor_config = SensorConfig(
+        regime=regime,
+        max_range=OBSERVATION_RADIUS,
+        cone_angle_degrees=100.0,
+    )
     engine.perception_enabled = False
     return engine
 

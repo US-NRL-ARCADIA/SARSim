@@ -16,13 +16,14 @@ from src.core.casualties import LivingState, TriageState
 from src.core.engine import SimulationEngine
 from src.core.grid import Coordinate
 from src.core.perception import (
-    FieldOfViewConeFilter,
-    MiniGridThreeWideFilter,
-    PerceptionFilter,
+    SensorConfig,
+    SensorRegime,
+    perception_filter_for,
 )
 from src.core.types import TransportStatus
 from src.utils.generator import generate_scenario
 from src.utils.serializer import ScenarioDefinition, build_engine_from_scenario_definition
+from src.utils.team_exercises import pier_search
 
 GymAction = dict[str, int | NDArray[np.integer[Any]]]
 GymObservation = dict[
@@ -185,14 +186,14 @@ class SARSimEnv(gym.Env[GymObservation, GymAction]):
         if self.engine.ended:
             raise RuntimeError("Episode has ended; call reset() before step()")
 
-        rescued_before = self.engine.rescued_count
+        rescued_before = self.engine.objective_count
         deceased_before = self._deceased_count()
         event_count_before = len(self.engine.events)
         invalid_reason = self._queue_action(action)
         self.engine.tick()
         self._episode_steps += 1
 
-        rescued_delta = self.engine.rescued_count - rescued_before
+        rescued_delta = self.engine.objective_count - rescued_before
         deceased_delta = self._deceased_count() - deceased_before
         reward = -0.1 + rescued_delta * 100.0 - deceased_delta * 25.0
         if invalid_reason is not None:
@@ -258,7 +259,7 @@ class SARSimEnv(gym.Env[GymObservation, GymAction]):
 
         self.engine.queue_action(
             EngineAction(
-                action_id=f"gym-{self._episode_steps}-{action_type.name.lower()}",
+                action_id=f"gym-{self._episode_steps}-{agent_index}-{action_type.name.lower()}",
                 actor_id=agents[agent_index],
                 action_type=_GYM_TO_ENGINE_ACTION[action_type],
                 target_casualty_id=casualty_id,
@@ -326,8 +327,7 @@ class SARSimEnv(gym.Env[GymObservation, GymAction]):
         if len(scenario.get("casualties", [])) > self.max_casualties:
             raise ValueError("reset scenario exceeds max_casualties")
 
-    @staticmethod
-    def _build_engine(scenario: ScenarioDefinition) -> SimulationEngine:
+    def _build_engine(self, scenario: ScenarioDefinition) -> SimulationEngine:
         engine = build_engine_from_scenario_definition(scenario)
         # Gym observations are constructed directly from engine state. Avoid
         # the browser-oriented radial/cone/belief/telemetry pass on every tick.
@@ -381,12 +381,11 @@ class SARSimFOVEnv(SARSimEnv):
         render_mode: str | None = None,
         fov_range: int = 4,
         fov_angle_degrees: float = 90.0,
+        uav_downward_range: int | None = None,
     ) -> None:
-        self.perception_filter: PerceptionFilter = FieldOfViewConeFilter(
-            max_range=fov_range,
-            angle_degrees=fov_angle_degrees,
-            smoke_obscures_at=0.0,
-        )
+        self._horizontal_range = fov_range
+        self._angle = fov_angle_degrees
+        self._downward_override = uav_downward_range
         super().__init__(
             scenario=scenario,
             max_agents=max_agents,
@@ -439,6 +438,18 @@ class SARSimFOVEnv(SARSimEnv):
                 ),
             }
         ))
+
+    sensor_regime = SensorRegime.FOV_CONE
+
+    def _build_engine(self, scenario: ScenarioDefinition) -> SimulationEngine:
+        engine = super()._build_engine(scenario)
+        depth = self._downward_override
+        engine.sensor_config = SensorConfig(
+            self.sensor_regime, self._horizontal_range, self._angle,
+            engine.sensor_config.uav_downward_range if depth is None else depth,
+        )
+        self.perception_filter = perception_filter_for(engine.sensor_config)
+        return engine
 
     def _observation(self) -> GymObservation:
         grid = np.zeros(
@@ -547,6 +558,7 @@ class SARSimMiniGridEnv(SARSimFOVEnv):
         max_episode_steps: int | None = None,
         render_mode: str | None = None,
         sensor_range: int = 4,
+        uav_downward_range: int | None = None,
     ) -> None:
         super().__init__(
             scenario=scenario,
@@ -555,10 +567,49 @@ class SARSimMiniGridEnv(SARSimFOVEnv):
             max_episode_steps=max_episode_steps,
             render_mode=render_mode,
             fov_range=sensor_range,
+            uav_downward_range=uav_downward_range,
         )
-        self.perception_filter = MiniGridThreeWideFilter(max_range=sensor_range)
+
+    sensor_regime = SensorRegime.MINIGRID_3
 
     def _info(self) -> dict[str, Any]:
         info = super()._info()
         info["perception_filter"] = "minigrid_3"
         return info
+
+
+class SARSimTeamEnv(SARSimFOVEnv):
+    """Parallel actions indexed by observer slot; all active slots share one tick."""
+
+    def __init__(self, scenario: ScenarioDefinition | None = None, **kwargs: Any) -> None:
+        self._team_range = kwargs.get("fov_range")
+        self._team_angle = kwargs.get("fov_angle_degrees")
+        super().__init__(scenario, **kwargs)
+        self.action_space = cast(spaces.Space[GymAction], spaces.Dict({
+            "action_type": spaces.MultiDiscrete([len(SARSimAction)] * self.max_agents),
+            "target_casualty": spaces.MultiDiscrete([self.max_casualties] * self.max_agents),
+            "target_coord": spaces.MultiDiscrete(np.tile([self.grid_size, self.grid_size, self.z_levels], (self.max_agents, 1))),
+        }))
+
+    @staticmethod
+    def _generate(seed: int) -> ScenarioDefinition:
+        return pier_search(seed)
+
+    def _build_engine(self, scenario: ScenarioDefinition) -> SimulationEngine:
+        config = scenario.get("perception", {})
+        self.sensor_regime = SensorRegime(config.get("regime", "FOV_CONE"))
+        self._horizontal_range = config.get("range", 4) if self._team_range is None else self._team_range
+        self._angle = config.get("cone_angle_degrees", 90) if self._team_angle is None else self._team_angle
+        return super()._build_engine(scenario)
+
+    def _queue_action(self, action: Mapping[str, object]) -> str | None:
+        invalid = []
+        for i, agent_id in enumerate(sorted(self.engine.agents)):
+            row = {key: np.asarray(values)[i] for key, values in action.items()}
+            error = super()._queue_action({**row, "agent": i})
+            if error:
+                invalid.append(f"{agent_id}: {error}")
+        return "; ".join(invalid) or None
+
+    def _info(self) -> dict[str, Any]:
+        return {**super()._info(), "perception_filter": self.sensor_regime.value.lower()}

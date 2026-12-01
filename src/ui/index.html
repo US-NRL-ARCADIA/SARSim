@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>NRL SARSim Studio</title>
   <link rel="stylesheet" href="/ui/vendor/goldenlayout-base.css">
-  <link rel="stylesheet" href="/ui/styles.css?v=6">
+  <link rel="stylesheet" href="/ui/styles.css?v=9">
 </head>
 <body>
   <header>
     <div class="brand">
       <img class="nrl-logo" src="/ui/nrl-official.jpg" alt="U.S. Naval Research Laboratory">
-      <span class="product-name"><strong>SARSim</strong><small>Search &amp; Rescue Simulation</small></span>
+      <span class="product-name"><strong>SARSim</strong><small>Maritime rescue simulator</small></span>
     </div>
     <div class="workspace-switch" role="group" aria-label="Workspace mode">
       <button type="button" data-workspace-mode="simulation">Simulation</button>
@@ -19,15 +19,23 @@
       <button type="button" data-workspace-mode="training">RL training</button>
     </div>
     <div class="status"><i id="status-dot"></i><span id="status-label">Connecting</span><em>Cycle <b id="tick">—</b></em><em>Agents <b id="agent-count">—</b></em></div>
-    <nav>
+    <details class="workspace-tools"><summary>Workspace tools</summary>
+    <nav aria-label="Workspace tools">
       <select id="add-panel" aria-label="Add panel">
         <option value="">+ Add panel</option><option value="simulator">Simulation map</option><option value="scene3d">3D scene</option><option value="controls">Mission controls</option><option value="inspector">Inspector</option><option value="events">Event stream</option>
       </select>
-      <button id="save-layout">Save layout</button><button id="reset-layout">Reset layout</button><a href="/docs" target="_blank">API docs ↗</a>
+      <button id="save-layout">Save layout</button><button id="reset-layout">Reset layout</button><a href="/docs" target="_blank" rel="noopener">API docs ↗</a>
     </nav>
+    </details>
   </header>
-  <main id="layout"></main>
+  <section id="mission-strip" aria-label="Active mission">
+    <div class="mission-name"><small>Exercise brief</small><h1 id="mission-name">Connecting to simulation…</h1></div>
+    <div id="mission-outcome" class="mission-phase">Stand by</div>
+    <div class="mission-metric"><small>Rescued / target</small><b id="mission-progress">—</b></div>
+    <div class="mission-metric"><small>Cycles left</small><b id="mission-time">—</b></div>
+  </section>
+  <main id="layout" aria-label="Workspace panels"></main>
   <aside id="toast" role="status"></aside>
-  <script type="module" src="/ui/app.js?v=20"></script>
+  <script type="module" src="/ui/app.js?v=26"></script>
 </body>
 </html>

@@ -77,5 +77,5 @@ Start it with:
   cd "$INSTALL_DIR"
   ./run.sh
 
-Then open http://127.0.0.1:8000
+Then open the SARSim Studio URL printed by the launcher.
 EOF

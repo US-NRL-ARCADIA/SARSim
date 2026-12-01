@@ -13,12 +13,15 @@ import numpy as np
 from numpy.typing import NDArray
 
 from src.core.actions import EngineAction, EngineActionType
-from src.core.agents import Agent, AgentClass, Orientation
+from src.core.agents import Agent, AgentClass, Orientation, coordinate_ahead, orientation_delta
 from src.core.casualties import LivingState
 from src.core.engine import SimulationEngine
 from src.core.geometry import are_adjacent
 from src.core.grid import Coordinate
+from src.core.perception import SensorRegime, perception_filter_for
 from src.core.types import CellStatus, TransportStatus
+
+from .team import TEAM_CONTRACT
 
 try:
     import mlx.core as mx
@@ -31,9 +34,18 @@ except ImportError:  # MLX is intentionally platform-gated in pyproject.toml.
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-AGENTS_DIR = REPOSITORY_ROOT / "agents"
+BUNDLED_CHECKPOINTS = Path(__file__).resolve().parent / "checkpoints"
+AGENTS_DIR = (
+    REPOSITORY_ROOT / "agents" if (REPOSITORY_ROOT / "pyproject.toml").is_file()
+    else Path.home() / ".sarsim" / "agents"
+)
 ACTION_NAMES = ("MOVE_FORWARD", "TURN_LEFT", "TURN_RIGHT", "INTERACT", "WAIT")
 ACTION_COUNT = len(ACTION_NAMES)
+OBSERVATION_CONTRACT = "egocentric-local-v2"
+OBSERVATION_RADIUS = 4
+OBSERVATION_WIDTH = OBSERVATION_RADIUS * 2 + 1
+OBSERVATION_CHANNELS = 10
+OBSERVATION_SCALARS = 13
 
 
 @dataclass(frozen=True)
@@ -41,7 +53,10 @@ class CheckpointMetadata:
     name: str
     algorithm: str
     backend: str
-    grid_size: int
+    observation_contract: str
+    sensor_range: int
+    training_grid_sizes: tuple[int, ...]
+    board_size_independent: bool
     input_size: int
     hidden_size: int
     action_names: tuple[str, ...]
@@ -71,13 +86,109 @@ def backend_status() -> dict[str, object]:
     }
 
 
-def observation_size(grid_size: int) -> int:
-    """Seven map channels, compact state, and planner-guidance features."""
+def observation_size() -> int:
+    """Return the fixed feature count for the board-independent local view."""
+    return OBSERVATION_CHANNELS * OBSERVATION_WIDTH * OBSERVATION_WIDTH + OBSERVATION_SCALARS
+
+
+def legacy_observation_size(grid_size: int) -> int:
+    """Feature count used by pre-v2 board-sized checkpoints."""
     return 7 * grid_size * grid_size + 13
 
 
 def encode_engine(engine: SimulationEngine, agent: Agent | None = None) -> NDArray[np.float32]:
-    """Encode full simulator state into the fixed DQN feature vector."""
+    """Encode a fixed-size, orientation-relative partial observation.
+
+    The encoded shape depends only on the sensor contract, never on the global
+    board dimensions. Unknown cells and board edges have explicit channels.
+    """
+    if agent is None:
+        agent = controlled_ugv(engine)
+    channels = np.zeros(
+        (OBSERVATION_CHANNELS, OBSERVATION_WIDTH, OBSERVATION_WIDTH),
+        dtype=np.float32,
+    )
+    scalars = np.zeros(OBSERVATION_SCALARS, dtype=np.float32)
+    if agent is None:
+        return np.concatenate((channels.reshape(-1), scalars))
+
+    visible = perception_filter_for(engine.sensor_config).visible_cells(engine, agent)
+    casualties_by_coord = {
+        casualty.coord: casualty
+        for casualty in engine.casualties.values()
+        if casualty.id not in engine.rescued_casualty_ids
+        and casualty.transport_status is not TransportStatus.LOADED
+    }
+    hospital_cells = {
+        Coordinate(int(cell["x"]), int(cell["y"]), int(cell["z"]))
+        for zone in engine.zones
+        if zone.get("zone_type") == "FIELD_HOSPITAL"
+        for cell in zone.get("cells", [])
+    }
+    agent_cells = {candidate.coord for candidate in engine.agents.values()}
+
+    for row in range(OBSERVATION_WIDTH):
+        for column in range(OBSERVATION_WIDTH):
+            coord = _egocentric_coord(agent, row, column)
+            if not engine.grid.is_in_bounds(coord):
+                channels[1, row, column] = 1.0
+                continue
+            if coord not in visible:
+                continue
+            channels[0, row, column] = 1.0
+            status = engine.grid.get_cell_status(coord)
+            channels[2, row, column] = float(status is CellStatus.PASSABLE)
+            channels[3, row, column] = float(status is CellStatus.IMPASSABLE)
+            channels[4, row, column] = engine.grid.get_smoke_density(coord)
+            casualty = casualties_by_coord.get(coord)
+            if casualty is not None:
+                channels[5, row, column] = (
+                    casualty.health / 100.0
+                    if casualty.living_state is LivingState.ALIVE
+                    else 0.0
+                )
+                channels[6, row, column] = float(
+                    casualty.living_state is not LivingState.ALIVE
+                )
+                channels[7, row, column] = float(casualty.is_covered)
+            channels[8, row, column] = float(coord in hospital_cells)
+            channels[9, row, column] = float(coord in agent_cells)
+
+    total_casualties = len(engine.casualties)
+    scalars[0] = float(agent.payload is not None)
+    scalars[1] = engine.rescued_count / max(1, total_casualties)
+    scalars[2] = (total_casualties - engine.rescued_count) / max(1, total_casualties)
+    deadline = int((engine.temporal_constraint or {}).get("deadline_cycles", 0))
+    scalars[3] = min(1.0, engine.current_tick / max(1, deadline or 500))
+    regime_offset = {
+        SensorRegime.FULL: 4,
+        SensorRegime.FOV_CONE: 5,
+        SensorRegime.MINIGRID_3: 6,
+    }[engine.sensor_config.regime]
+    scalars[regime_offset] = 1.0
+    scalars[7 + heuristic_action(engine)] = 1.0
+    scalars[12] = float(interaction_action(engine, agent, "observation-probe") is not None)
+    return np.concatenate((channels.reshape(-1), scalars)).astype(np.float32, copy=False)
+
+
+def _egocentric_coord(agent: Agent, row: int, column: int) -> Coordinate:
+    """Map a local cell (forward is up) into world coordinates."""
+    forward = orientation_delta(agent.orientation)
+    right = (-forward[1], forward[0])
+    forward_steps = OBSERVATION_RADIUS - row
+    right_steps = column - OBSERVATION_RADIUS
+    return Coordinate(
+        x=agent.coord.x + forward[0] * forward_steps + right[0] * right_steps,
+        y=agent.coord.y + forward[1] * forward_steps + right[1] * right_steps,
+        z=agent.coord.z,
+    )
+
+
+def encode_legacy_engine(
+    engine: SimulationEngine,
+    agent: Agent | None = None,
+) -> NDArray[np.float32]:
+    """Retain read compatibility for user-created global-grid-v1 checkpoints."""
     size = engine.grid.N
     if agent is None:
         agent = controlled_ugv(engine)
@@ -88,7 +199,6 @@ def encode_engine(engine: SimulationEngine, agent: Agent | None = None) -> NDArr
     casualty_decay = np.zeros((size, size), dtype=np.float32)
     casualty_covered = np.zeros((size, size), dtype=np.float32)
     hospital = np.zeros((size, size), dtype=np.float32)
-
     if agent is not None and agent.coord.z == 0:
         agent_map[agent.coord.y, agent.coord.x] = 1.0
     for casualty in engine.casualties.values():
@@ -105,7 +215,6 @@ def encode_engine(engine: SimulationEngine, agent: Agent | None = None) -> NDArr
         for cell in zone.get("cells", []):
             if int(cell["z"]) == 0:
                 hospital[int(cell["y"]), int(cell["x"])] = 1.0
-
     orientation = np.zeros(4, dtype=np.float32)
     scalars = np.zeros(13, dtype=np.float32)
     if agent is not None:
@@ -219,11 +328,25 @@ class DQNPolicy:
 
     action_names: ClassVar[tuple[str, ...]] = ACTION_NAMES
 
-    def __init__(self, grid_size: int, hidden_size: int = 128, seed: int = 0) -> None:
+    def __init__(
+        self,
+        hidden_size: int = 128,
+        seed: int = 0,
+        *,
+        observation_contract: str = OBSERVATION_CONTRACT,
+        grid_size: int | None = None,
+    ) -> None:
         if mx is None or nn is None:
             raise RuntimeError("MLX is not available; training requires Apple Silicon")
+        self.observation_contract = observation_contract
         self.grid_size = grid_size
-        self.input_size = observation_size(grid_size)
+        self.board_size_independent = observation_contract == OBSERVATION_CONTRACT
+        if self.board_size_independent:
+            self.input_size = observation_size()
+        else:
+            if grid_size is None:
+                raise ValueError("legacy checkpoints require grid_size metadata")
+            self.input_size = legacy_observation_size(grid_size)
         self.hidden_size = hidden_size
         mx.random.seed(seed)
         self.model = QNetwork(self.input_size, hidden_size, ACTION_COUNT)
@@ -238,7 +361,11 @@ class DQNPolicy:
 
     def select_engine_action(self, engine: SimulationEngine) -> int:
         """Select a safety-constrained Q action with planner guidance."""
-        observation = encode_engine(engine)
+        observation = (
+            encode_engine(engine)
+            if self.board_size_independent
+            else encode_legacy_engine(engine)
+        )
         values = self.action_values(observation)
         agent = controlled_ugv(engine)
         if agent is None:
@@ -270,11 +397,13 @@ class DQNPolicy:
 
     @classmethod
     def load(cls, name: str) -> DQNPolicy:
-        metadata_path = AGENTS_DIR / f"{_safe_checkpoint_name(name)}.json"
+        metadata_path = checkpoint_path(name)
         raw = json.loads(metadata_path.read_text(encoding="utf-8"))
+        observation_contract = str(raw.get("observation_contract", "global-grid-v1"))
         policy = cls(
-            grid_size=int(raw["grid_size"]),
             hidden_size=int(raw["hidden_size"]),
+            observation_contract=observation_contract,
+            grid_size=int(raw["grid_size"]) if "grid_size" in raw else None,
         )
         policy.model.load_weights(str(metadata_path.with_suffix(".safetensors")))
         mx.eval(policy.model.parameters())
@@ -296,9 +425,9 @@ class DQNPolicy:
         return None
 
     def step_engine(self, engine: SimulationEngine) -> dict[str, object]:
-        if engine.grid.N != self.grid_size:
+        if not self.board_size_independent and engine.grid.N != self.grid_size:
             raise ValueError(
-                f"agent requires a {self.grid_size}x{self.grid_size} scenario; "
+                f"legacy agent requires a {self.grid_size}x{self.grid_size} scenario; "
                 f"active scenario is {engine.grid.N}x{engine.grid.N}"
             )
         action_index = self.select_engine_action(engine)
@@ -350,7 +479,7 @@ def interaction_action(
             target_casualty_id=casualty.id,
         )
 
-    ahead = _coordinate_ahead(agent)
+    ahead = coordinate_ahead(agent)
     if not engine.grid.is_in_bounds(ahead):
         return None
     if engine.grid.get_cell_status(ahead) is CellStatus.PASSABLE:
@@ -402,10 +531,18 @@ def heuristic_action(engine: SimulationEngine) -> int:
     return 2 if delta in (1, 2) else 1
 
 
+def checkpoint_paths() -> dict[str, Path]:
+    return {p.stem: p for directory in (BUNDLED_CHECKPOINTS, AGENTS_DIR) for p in directory.glob("*.json")}
+
+
+def checkpoint_path(name: str) -> Path:
+    key = _safe_checkpoint_name(name)
+    return checkpoint_paths().get(key, AGENTS_DIR / f"{key}.json")
+
+
 def list_checkpoints() -> list[dict[str, object]]:
-    AGENTS_DIR.mkdir(parents=True, exist_ok=True)
     checkpoints: list[dict[str, object]] = []
-    for path in sorted(AGENTS_DIR.glob("*.json")):
+    for _, path in sorted(checkpoint_paths().items()):
         try:
             checkpoints.append(checkpoint_summary(path))
         except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError):
@@ -415,12 +552,22 @@ def list_checkpoints() -> list[dict[str, object]]:
 
 def checkpoint_summary(path: Path) -> dict[str, object]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    weights_path = path.with_suffix(".safetensors")
+    if not isinstance(raw, dict) or raw.get("name") != path.stem:
+        raise ValueError("Checkpoint metadata must identify the checkpoint by filename")
+    team = raw.get("observation_contract") == TEAM_CONTRACT
+    weights_path = path if team else path.with_suffix(".safetensors")
     return {
         "name": str(raw["name"]),
         "algorithm": str(raw["algorithm"]),
         "backend": str(raw["backend"]),
-        "grid_size": int(raw["grid_size"]),
+        "grid_size": int(raw["grid_size"]) if "grid_size" in raw else None,
+        "board_size_independent": bool(raw.get("board_size_independent", False)),
+        "observation_contract": str(raw.get("observation_contract", "global-grid-v1")),
+        "sensor_range": int(raw.get("sensor_range", 0)),
+        "training_grid_sizes": [
+            int(size)
+            for size in raw.get("training_grid_sizes", [raw.get("grid_size", 0)])
+        ],
         "episodes_trained": int(raw["episodes_trained"]),
         "mean_rescued_last_20": float(raw["mean_rescued_last_20"]),
         "mean_reward_last_20": float(raw["mean_reward_last_20"]),
@@ -428,6 +575,7 @@ def checkpoint_summary(path: Path) -> dict[str, object]:
         "held_out_living_rescue_rate": float(raw.get("held_out_living_rescue_rate", 0.0)),
         "held_out_success_rate": float(raw.get("held_out_success_rate", 0.0)),
         "description": str(raw.get("description", "")),
+        "controls": "team" if team else "single_ugv",
         "ready": weights_path.is_file(),
         "weights_bytes": weights_path.stat().st_size if weights_path.is_file() else 0,
     }
@@ -438,16 +586,6 @@ def _safe_checkpoint_name(name: str) -> str:
     if not safe or safe != name:
         raise ValueError("checkpoint name may contain only letters, numbers, '-' and '_'")
     return safe
-
-
-def _coordinate_ahead(agent: Agent) -> Coordinate:
-    delta = {
-        Orientation.NORTH: (0, -1),
-        Orientation.EAST: (1, 0),
-        Orientation.SOUTH: (0, 1),
-        Orientation.WEST: (-1, 0),
-    }[agent.orientation]
-    return Coordinate(agent.coord.x + delta[0], agent.coord.y + delta[1], agent.coord.z)
 
 
 def _casualty_priority(casualty: Any) -> tuple[int, float, float, str]:

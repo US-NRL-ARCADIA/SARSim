@@ -9,5 +9,4 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 cd "$ROOT_DIR"
-echo "Starting SARSim Studio at http://127.0.0.1:8000"
-exec uv run --frozen --no-dev sarsim
+exec uv run --frozen --no-dev sarsim "$@"

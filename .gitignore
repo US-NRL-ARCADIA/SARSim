@@ -33,3 +33,8 @@ env/
 
 # Logs
 *.log
+
+# Local training output (bundled policies live under src/rl/checkpoints)
+/agents/*.json
+/agents/*.safetensors
+/agents/*.tmp

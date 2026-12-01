@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-import httpx
+import httpx2 as httpx
 
 BASE_URL = "http://localhost:8000"
 

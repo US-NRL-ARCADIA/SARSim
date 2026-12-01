@@ -1,0 +1,31 @@
+{
+  "name": "sarsim_dqn3",
+  "algorithm": "DQN",
+  "backend": "mlx-metal",
+  "observation_contract": "egocentric-local-v2",
+  "sensor_range": 4,
+  "training_grid_sizes": [
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "board_size_independent": true,
+  "input_size": 823,
+  "hidden_size": 128,
+  "action_names": [
+    "MOVE_FORWARD",
+    "TURN_LEFT",
+    "TURN_RIGHT",
+    "INTERACT",
+    "WAIT"
+  ],
+  "episodes_trained": 250,
+  "mean_rescued_last_20": 1.7,
+  "mean_reward_last_20": 193.39596500000002,
+  "held_out_episodes": 50,
+  "held_out_living_rescue_rate": 1.0,
+  "held_out_success_rate": 1.0,
+  "description": "Board-independent, planner-guided utilitarian DQN using a fixed egocentric partial observation. Living rescues dominate reward."
+}

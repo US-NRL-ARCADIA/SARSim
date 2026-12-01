@@ -1,5 +1,9 @@
 import * as THREE from "/ui/vendor/three.module.js";
 
+import { deckCarrier, pierBase, rescueQuad } from "/ui/rescue-models.js";
+
+import { coordKey as coordinateKey, sensorLegend } from "/ui/team-visibility.js";
+
 const viewers = new WeakMap();
 const layerHeight = 1.45;
 const casualtyStackHeight = 0.23;
@@ -38,14 +42,16 @@ class SceneViewer {
       </div>
       <div class="three-stage" data-three-stage>
         <div class="three-help">Drag to orbit · Shift/right-drag to pan · Scroll to zoom · Click an entity to select</div>
-        <div class="three-legend"><span><i class="three-swatch wall"></i>Wall</span><span><i class="three-swatch debris"></i>Debris</span><span><i class="three-swatch smoke"></i>Smoke</span><span><i class="three-swatch building"></i>Building</span><span><i class="three-swatch casualty"></i>Casualty</span><span><i class="three-swatch agent"></i>Agent</span><span><i class="three-swatch ghost"></i>Unobserved ghost</span></div>
+        <div class="three-legend"><span><i class="three-swatch wall"></i>Wall</span><span><i class="three-swatch debris"></i>Debris</span><span><i class="three-swatch smoke"></i>Smoke</span><span><i class="three-swatch building"></i>Building</span><span><i class="three-swatch casualty"></i>Casualty</span><span><i class="three-swatch agent"></i>Ground carrier</span><span><i class="three-swatch air"></i>Rescue quad</span><span><i class="three-swatch medical"></i>Aid station</span><span><i class="three-swatch sector"></i>Search area</span></div>
       </div>
     </div>`;
+    this.sensorKey = sensorLegend(null);
+    host.querySelector(".three-toolbar").after(this.sensorKey);
     this.stage = host.querySelector("[data-three-stage]");
     this.summary = host.querySelector("[data-three-summary]");
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xe9eef4);
-    this.scene.fog = new THREE.Fog(0xe9eef4, 24, 55);
+
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.05, 120);
     this.renderer = this.createRenderer();
     this.world = new THREE.Group();
@@ -81,8 +87,9 @@ class SceneViewer {
       renderer.domElement.setAttribute("aria-label", "Interactive three-dimensional SARSim scene");
       this.stage.prepend(renderer.domElement);
       return renderer;
-    } catch (error) {
-      this.stage.insertAdjacentHTML("afterbegin", `<div class="three-error">3D rendering is unavailable: ${escapeHtml(error.message || error)}</div>`);
+    } catch {
+      this.host.querySelectorAll("[data-three-view]").forEach(button => { button.disabled = true; });
+      this.stage.insertAdjacentHTML("afterbegin", `<div class="three-error">3D view unavailable. Select the map tab to continue in 2D.</div>`);
       return null;
     }
   }
@@ -116,6 +123,7 @@ class SceneViewer {
       const dx = event.clientX - this.pointer.x;
       const dy = event.clientY - this.pointer.y;
       if (Math.abs(dx) + Math.abs(dy) > 2) this.dragged = true;
+      if (dx || dy) this.autoFit = false;
       if (this.pointer.shift || this.pointer.button === 2) this.pan(dx, dy);
       else {
         this.azimuth -= dx * 0.009;
@@ -132,7 +140,8 @@ class SceneViewer {
     canvas.addEventListener("pointercancel", () => { this.pointer = null; });
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
-      this.radius = THREE.MathUtils.clamp(this.radius * Math.exp(event.deltaY * 0.001), 3, 70);
+      this.autoFit = false;
+      this.radius = THREE.MathUtils.clamp(this.radius * Math.exp(event.deltaY * 0.001), 3, Math.max(70, this.data?.size * 8 || 0));
       this.render();
     }, { passive: false });
   }
@@ -140,6 +149,9 @@ class SceneViewer {
   update(data, options) {
     this.onSelect = options.onSelect || null;
     this.clearWorld();
+    const nextKey = sensorLegend(data?.visibility);
+    this.sensorKey.replaceWith(nextKey);
+    this.sensorKey = nextKey;
     if (!data) {
       this.summary.textContent = "Waiting for scenario…";
       this.render();
@@ -149,24 +161,27 @@ class SceneViewer {
     const extent = `${data.size}:${data.levels}`;
     const refit = extent !== this.extent;
     this.extent = extent;
+    this.host.dataset.setting = data.setting || "";
     this.summary.textContent = `${data.size}×${data.size}×${data.levels} · ${data.agents.length} agents · ${data.casualties.length} casualties · ${sensorLabel(data.sensorRegime || "FULL")}`;
+    if (!this.renderer) return;
     this.buildGround(data);
     this.buildVisibilityFootprint(data);
     this.buildZones(data);
     this.buildCells(data);
     this.buildBuildings(data);
     this.buildCasualties(data);
-    this.buildAgents(data);
-    this.applyVisibilityGhosting(data);
+    this.buildAgents(data, options.controlledAgentId);
     if (refit) this.fitCamera();
     this.render();
   }
 
   buildGround(data) {
     const half = data.size / 2;
+    const pier = data.setting === "naval_pier";
+    if (pier) this.world.add(pierBase(data.size));
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(data.size, data.size),
-      new THREE.MeshStandardMaterial({ color: 0xf7f9fb, roughness: 0.96, metalness: 0 }),
+      new THREE.MeshStandardMaterial({ color: pier ? 0x85989b : 0xf7f9fb, roughness: 0.96, metalness: 0 }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.035;
@@ -185,31 +200,56 @@ class SceneViewer {
     );
     border.position.y = (data.levels - 1) * layerHeight / 2;
     this.world.add(border);
-    this.target.set(0, Math.max(0.3, (data.levels - 1) * layerHeight * 0.28), 0);
-    this.radius = Math.max(this.radius, data.size * 1.28);
     this.half = half;
   }
 
   buildVisibilityFootprint(data) {
-    if (!data.visibleCells?.length) return;
-    for (const coord of data.visibleCells) {
-      const tile = new THREE.Mesh(
-        new THREE.BoxGeometry(0.94, 0.025, 0.94),
-        new THREE.MeshStandardMaterial({ color: 0x72a9d3, transparent: true, opacity: 0.38, roughness: 0.85, depthWrite: false }),
+    if (!data.visibility?.cells.size) return;
+    // Split shared squares into equal strips, on their actual sensor level.
+    const batches = new Map(data.visibility.observers.map(o => [o, []]));
+    for (const { coord, observers } of data.visibility.cells.values()) {
+      const width = 0.94 / observers.length;
+      observers.forEach((observer, i) => {
+        const pos = this.position(coord, 0.065);
+        pos.x += (i + 0.5) * width - 0.47;
+        batches.get(observer).push(new THREE.Matrix4().makeScale(width, 1, 1).setPosition(pos));
+      });
+    }
+    for (const [observer, transforms] of batches) {
+      if (!transforms.length) continue;
+      const tiles = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 0.012, 0.94),
+        new THREE.MeshBasicMaterial({ color: observer.color, transparent: true, opacity: 0.47, depthWrite: false, toneMapped: false }),
+        transforms.length,
       );
-      tile.position.copy(this.position(coord, 0.018));
-      this.world.add(tile);
+      transforms.forEach((transform, i) => tiles.setMatrixAt(i, transform));
+      this.world.add(tiles);
     }
   }
 
   buildZones(data) {
     for (const zone of data.zones) {
       const hospital = zone.zone_type === "FIELD_HOSPITAL";
+      const sector = zone.zone_type === "SEARCH_AREA";
       for (const coord of zone.cells || []) {
         const mesh = new THREE.Mesh(
           new THREE.BoxGeometry(0.92, 0.035, 0.92),
-          new THREE.MeshStandardMaterial({ color: hospital ? 0x5e9b77 : 0x5c8db8, transparent: true, opacity: 0.68, roughness: 0.8 }),
+          new THREE.MeshStandardMaterial({ color: hospital ? 0x5e9b77 : sector ? 0xe4ae42 : 0x5c8db8, transparent: true, opacity: 0.68, roughness: 0.8 }),
         );
+        if (hospital) {
+          const paint = new THREE.MeshBasicMaterial({ color: 0xffffff });
+          for (const [w, d] of [[0.46, 0.12], [0.12, 0.46]]) {
+            const stripe = new THREE.Mesh(new THREE.BoxGeometry(w, 0.01, d), paint);
+            stripe.position.y = 0.025;
+            mesh.add(stripe);
+          }
+        } else if (zone.zone_type === "EXTRACTION") {
+          const circle = new THREE.Mesh(new THREE.RingGeometry(0.29, 0.32, 24),
+            new THREE.MeshBasicMaterial({color: 0xf2f0db}));
+          circle.rotation.x = -Math.PI / 2;
+          circle.position.y = 0.024;
+          mesh.add(circle);
+        }
         mesh.position.copy(this.position(coord, 0.025));
         mesh.userData.sarsim = { kind: "zone", id: zone.id, coord };
         this.world.add(mesh);
@@ -250,11 +290,23 @@ class SceneViewer {
       for (const cell of building.cells || []) {
         const coord = coordinate(cell);
         const height = cell.collapsed ? 0.24 : layerHeight * 0.96;
-        const mesh = this.box(cell.collapsed ? 0x927965 : 0x8175a7, [0.78, height, 0.78], coord, height / 2);
+        const mesh = this.box(cell.collapsed ? 0x927965 : 0x526e77, [0.78, height, 0.78], coord, height / 2);
         mesh.material.roughness = 0.82;
         mesh.userData.sarsim = { kind: "building", id: building.id, coord };
         const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0x51486f, transparent: true, opacity: 0.5 }));
         mesh.add(edges);
+        if (!cell.collapsed) {
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(0.83, 0.07, 0.83),
+            new THREE.MeshStandardMaterial({ color: 0xa4b6ba }));
+          cap.position.y = height / 2;
+          mesh.add(cap);
+          const glass = new THREE.MeshStandardMaterial({ color: 0x1e485a });
+          for (const side of [-1, 1]) {
+            const window = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.16, 0.016), glass);
+            window.position.set(0, height * 0.22, side * 0.39);
+            mesh.add(window);
+          }
+        }
       }
     }
   }
@@ -285,62 +337,23 @@ class SceneViewer {
     }
   }
 
-  buildAgents(data) {
+  buildAgents(data, controlledAgentId) {
     for (const agent of data.agents) {
       const coord = coordinate(agent);
-      const group = agent.agent_class === "UAV" ? this.uav(agent) : this.ugv(agent);
+      const group = agent.agent_class === "UAV" ? rescueQuad(agent) : deckCarrier(agent);
+      group.add(this.headingArrow());
+      if (agent.id === controlledAgentId) {
+        const marker = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.49, 32),
+          new THREE.MeshBasicMaterial({color: 0xffce61, side: THREE.DoubleSide}));
+        marker.rotation.x = -Math.PI / 2;
+        marker.position.y = agent.agent_class === "UAV" ? -0.29 : -0.17;
+        group.add(marker);
+      }
       group.position.copy(this.position(coord, agent.agent_class === "UAV" ? 0.42 : 0.2));
       group.rotation.y = { NORTH: 0, EAST: -Math.PI / 2, SOUTH: Math.PI, WEST: Math.PI / 2 }[agent.orientation] || 0;
       group.userData.sarsim = { kind: "agent", id: agent.id, coord };
       this.world.add(group);
     }
-  }
-
-  ugv(agent) {
-    const group = new THREE.Group();
-    const blue = new THREE.MeshStandardMaterial({ color: 0x3f79a8, roughness: 0.58, metalness: 0.12 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x293846, roughness: 0.9 });
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 0.72), blue);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.34), blue);
-    cabin.position.set(0, 0.2, 0.08);
-    chassis.castShadow = cabin.castShadow = true;
-    group.add(chassis, cabin);
-    for (const x of [-0.34, 0.34]) for (const z of [-0.23, 0.23]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.1, 14), dark);
-      wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(x, -0.08, z);
-      group.add(wheel);
-    }
-    group.add(this.headingArrow());
-    if (agent.payload_casualty_id) {
-      const payload = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.11, 0.38), new THREE.MeshStandardMaterial({ color: 0xc47847 }));
-      payload.position.y = 0.34;
-      group.add(payload);
-    }
-    return group;
-  }
-
-  uav() {
-    const group = new THREE.Group();
-    const material = new THREE.MeshStandardMaterial({ color: 0x7365a0, roughness: 0.45, metalness: 0.18 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x354052, roughness: 0.72 });
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 12), material);
-    body.scale.y = 0.55;
-    body.castShadow = true;
-    group.add(body);
-    for (const rotation of [Math.PI / 4, -Math.PI / 4]) {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.055, 0.055), material);
-      arm.rotation.y = rotation;
-      group.add(arm);
-    }
-    for (const x of [-0.29, 0.29]) for (const z of [-0.29, 0.29]) {
-      const rotor = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.022, 8, 20), dark);
-      rotor.rotation.x = Math.PI / 2;
-      rotor.position.set(x, 0.04, z);
-      group.add(rotor);
-    }
-    group.add(this.headingArrow());
-    return group;
   }
 
   headingArrow() {
@@ -374,32 +387,6 @@ class SceneViewer {
     return mesh;
   }
 
-  applyVisibilityGhosting(data) {
-    if (!data.visibleCellKeys) return;
-    for (const object of this.world.children) {
-      const subject = object.userData.sarsim;
-      if (!subject?.coord || data.visibleCellKeys.has(coordinateKey(subject.coord))) continue;
-      subject.ghosted = true;
-      object.traverse(child => {
-        child.castShadow = false;
-        child.receiveShadow = false;
-        const materials = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
-        for (const material of materials) {
-          if (material.color) {
-            const luminance = material.color.r * 0.299 + material.color.g * 0.587 + material.color.b * 0.114;
-            const gray = 0.48 + luminance * 0.28;
-            material.color.setRGB(gray, gray, gray);
-          }
-          if (material.emissive) material.emissive.setRGB(0, 0, 0);
-          material.transparent = true;
-          material.opacity = Math.max(0.12, material.opacity * 0.34);
-          material.depthWrite = false;
-          material.needsUpdate = true;
-        }
-      });
-    }
-  }
-
   position(value, lift = 0) {
     const coord = coordinate(value);
     return new THREE.Vector3(coord.x - this.half + 0.5, coord.z * layerHeight + lift, coord.y - this.half + 0.5);
@@ -421,8 +408,10 @@ class SceneViewer {
     for (const hit of hits) {
       let object = hit.object;
       while (object && !object.userData.sarsim) object = object.parent;
-      if (object?.userData.sarsim && !object.userData.sarsim.ghosted) {
-        this.onSelect(object.userData.sarsim);
+      const subject = object?.userData.sarsim;
+      const visibility = this.data?.visibility;
+      if (subject && (!visibility || visibility.cells.has(coordinateKey(subject.coord)))) {
+        this.onSelect(subject);
         return;
       }
     }
@@ -430,8 +419,14 @@ class SceneViewer {
 
   fitCamera() {
     if (!this.data) return;
-    this.target.set(0, Math.max(0.35, (this.data.levels - 1) * layerHeight * 0.3), 0);
-    this.radius = Math.max(7, this.data.size * 1.28 + this.data.levels * 0.6);
+    this.autoFit = true;
+    const height = this.data.levels * layerHeight;
+    this.target.set(0, height * 0.17, 0);
+    const vertical = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    const limitingAngle = Math.min(vertical, Math.atan(Math.tan(vertical) * this.camera.aspect));
+    this.radius = Math.hypot(this.data.size * 0.72, height * 0.5) / Math.sin(limitingAngle);
+    this.camera.far = Math.max(120, this.radius * 3);
+    this.camera.updateProjectionMatrix();
   }
 
   resize() {
@@ -439,6 +434,7 @@ class SceneViewer {
     const width = Math.max(1, this.stage.clientWidth);
     const height = Math.max(1, this.stage.clientHeight);
     this.camera.aspect = width / height;
+    if (this.autoFit) this.fitCamera();
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
     this.render();
@@ -459,6 +455,7 @@ class SceneViewer {
   clearWorld() {
     for (const child of [...this.world.children]) {
       child.traverse(object => {
+        if (object.isInstancedMesh) object.dispose();
         object.geometry?.dispose();
         if (Array.isArray(object.material)) object.material.forEach(material => material.dispose());
         else object.material?.dispose();
@@ -470,6 +467,7 @@ class SceneViewer {
   dispose() {
     this.resizeObserver.disconnect();
     this.clearWorld();
+    this.scene.traverse(object => object.shadow?.dispose());
     this.renderer?.dispose();
     this.renderer?.forceContextLoss();
   }
@@ -488,6 +486,7 @@ function normalizeScene(source, options = {}) {
       cell.smoke_density = smoke.density;
     }
     return {
+      setting: source.metadata?.setting,
       size: source.grid.N,
       levels: source.grid.Z,
       cells,
@@ -497,8 +496,8 @@ function normalizeScene(source, options = {}) {
       zones: source.zones || [],
     };
   }
-  const visible = options.visibleCells || null;
   return {
+    setting: source.setting,
     size: source.grid_size,
     levels: source.z_levels,
     cells: source.grid_cells || [],
@@ -506,8 +505,7 @@ function normalizeScene(source, options = {}) {
     casualties: Object.values(source.casualties || {}),
     buildings: Object.values(source.buildings || {}),
     zones: source.zones || [],
-    visibleCells: visible ? [...visible].map(parseCoordinateKey) : [],
-    visibleCellKeys: visible,
+    visibility: options.visibility,
     sensorRegime: options.sensorRegime || "FULL",
   };
 }
@@ -540,19 +538,6 @@ function sameCoord(a, b) {
   return left.x === right.x && left.y === right.y && left.z === right.z;
 }
 
-function coordinateKey(coord) {
-  return `${coord.x},${coord.y},${coord.z}`;
-}
-
-function parseCoordinateKey(key) {
-  const [x, y, z] = key.split(",").map(Number);
-  return { x, y, z };
-}
-
 function sensorLabel(regime) {
   return ({ FULL: "full view", FOV_CONE: "FOV cone", MINIGRID_3: "MiniGrid 3-wide" })[regime] || regime;
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
 }

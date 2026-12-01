@@ -8,6 +8,7 @@ dependencies = [
     "numpy",
     "fastapi",
     "uvicorn",
+    "websockets>=14",
     "gymnasium>=1.0,<2",
     "mlx>=0.29 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
@@ -29,10 +30,13 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*"]
+include = ["src*", "editor"]
 
 [tool.setuptools.package-data]
+editor = ["*.json"]
 src = [
+    "rl/checkpoints/*.json",
+    "rl/checkpoints/*.safetensors",
     "ui/*.css",
     "ui/*.html",
     "ui/*.jpg",

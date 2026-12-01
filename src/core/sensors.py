@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from math import atan2, degrees, hypot
 
-from .entities import Agent, AgentClass, Casualty, Orientation
+from .agents import Agent, AgentClass, Orientation, orientation_delta
+from .casualties import Casualty
 from .grid import Coordinate, SpatialGrid
 from .types import CellStatus
 
@@ -64,18 +65,6 @@ def _has_casualty_at(coord: Coordinate, casualties: dict[str, Casualty]) -> bool
     )
 
 
-def _orientation_direction(orientation: Orientation) -> tuple[int, int, int]:
-    if orientation is Orientation.NORTH:
-        return (0, -1, 0)
-    if orientation is Orientation.SOUTH:
-        return (0, 1, 0)
-    if orientation is Orientation.EAST:
-        return (1, 0, 0)
-    if orientation is Orientation.WEST:
-        return (-1, 0, 0)
-    return (0, 0, 0)
-
-
 def _bearing_degrees(dx: int, dy: int) -> float:
     return degrees(atan2(dy, dx))
 
@@ -89,7 +78,7 @@ def _normalize_angle_degrees(angle: float) -> float:
 
 
 def _orientation_bearing_degrees(orientation: Orientation) -> float:
-    dx, dy, _ = _orientation_direction(orientation)
+    dx, dy = orientation_delta(orientation)
     return _bearing_degrees(dx, dy)
 
 
@@ -389,6 +378,7 @@ class AgentView:
     ray_samples: list[RaySample]
     cone_samples: list[ObservationSample] = field(default_factory=list)
     radial_samples: list[ObservationSample] = field(default_factory=list)
+    downward_samples: list[ObservationSample] = field(default_factory=list)
 
 
 def get_agent_view(
@@ -403,13 +393,13 @@ def get_agent_view(
 ) -> AgentView:
     """Return a perception summary for the agent."""
 
-    direction = _orientation_direction(agent.orientation)
+    dx, dy = orientation_delta(agent.orientation)
 
     samples = raycast(
         grid=grid,
         casualties=casualties,
         origin=agent.coord,
-        direction=direction,
+        direction=(dx, dy, 0),
         max_range=max_range,
         agent_class=agent.agent_class,
     )

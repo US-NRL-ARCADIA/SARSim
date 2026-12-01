@@ -11,7 +11,10 @@ uv sync --frozen
 uv run ruff check .
 uv run mypy src
 uv run pytest
+node --test tests/ui/*.test.mjs
 ```
+
+The UI tests use Node.js 22 or later. Running the browser app needs no Node.js installation.
 
 ## Organization
 

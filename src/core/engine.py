@@ -5,12 +5,12 @@ from typing import Any
 
 from .action_handlers import apply_action
 from .actions import EngineAction, EngineActionType
-from .agents import Agent, AgentClass, Orientation
+from .agents import Agent, AgentClass, coordinate_ahead
 from .buildings import Building
-from .casualties import Casualty
+from .casualties import Casualty, LivingState
 from .events import Event, EventType
 from .grid import Coordinate, SpatialGrid
-from .perception import SensorConfig
+from .perception import SensorConfig, downward_samples
 from .sensors import AgentBeliefState, AgentView, get_agent_view, update_belief_state
 from .types import TransportStatus
 
@@ -46,6 +46,7 @@ class SimulationEngine:
     telemetry_log: list[dict[str, Any]] = field(default_factory=list)
     sensor_config: SensorConfig = field(default_factory=SensorConfig)
     perception_enabled: bool = True
+    scenario_metadata: dict[str, Any] = field(default_factory=dict)
     event_type_enum = EventType
 
     def add_agent(self, agent: Agent) -> None:
@@ -125,6 +126,15 @@ class SimulationEngine:
         if self.perception_enabled:
             self._update_agent_observations()
 
+        constraint = self.temporal_constraint
+        living_only = constraint is not None and constraint["type"] == "living_rescue_count"
+        if living_only and constraint and sum(
+            c.living_state is LivingState.ALIVE for c in self.casualties.values()
+        ) < constraint["target_count"]:
+            self.ended, self.success = True, False
+            self.log_event(EventType.SCENARIO_ENDED, "Living rescue target is no longer reachable.",
+                           payload={"reason": "insufficient_survivors", "success": False})
+            return
         if self.casualties and set(self.casualties).issubset(
             self.rescued_casualty_ids
         ):
@@ -145,10 +155,9 @@ class SimulationEngine:
             )
             return
 
-        constraint = self.temporal_constraint
         if constraint is not None and self.current_tick >= int(constraint["deadline_cycles"]):
             self.ended = True
-            self.success = self.rescued_count >= int(constraint["target_count"])
+            self.success = self.objective_count >= int(constraint["target_count"])
             outcome = "met" if self.success else "not met"
             self.log_event(
                 EventType.SCENARIO_ENDED,
@@ -165,6 +174,12 @@ class SimulationEngine:
     def rescued_count(self) -> int:
         """Number of unique casualties ever transferred into hospital care."""
         return len(self.rescued_casualty_ids)
+
+    @property
+    def objective_count(self) -> int:
+        if (self.temporal_constraint or {}).get("type") == "living_rescue_count":
+            return sum(self.casualties[cid].living_state is LivingState.ALIVE for cid in self.rescued_casualty_ids)
+        return self.rescued_count
 
     def _update_agent_busy_timers(self) -> None:
         for agent in self.agents.values():
@@ -301,9 +316,7 @@ class SimulationEngine:
             actor = self.agents.get(action.actor_id)
             if actor is None:
                 continue
-            target = self._target_for_move_forward(actor)
-            if target is None:
-                continue
+            target = coordinate_ahead(actor)
             key = (target.x, target.y, target.z)
             target_to_actions.setdefault(key, []).append(action)
 
@@ -322,22 +335,6 @@ class SimulationEngine:
         class_priority = 0 if actor.agent_class is AgentClass.UAV else 1
         return (class_priority, actor.id)
 
-    def _target_for_move_forward(self, actor: Agent) -> Coordinate:
-        dx, dy = 0, 0
-        if actor.orientation is Orientation.NORTH:
-            dy = -1
-        elif actor.orientation is Orientation.SOUTH:
-            dy = 1
-        elif actor.orientation is Orientation.EAST:
-            dx = 1
-        elif actor.orientation is Orientation.WEST:
-            dx = -1
-        return actor.coord.__class__(
-            x=actor.coord.x + dx,
-            y=actor.coord.y + dy,
-            z=actor.coord.z,
-        )
-
     def _update_agent_observations(self) -> None:
         for agent in self.agents.values():
             view = get_agent_view(
@@ -346,6 +343,7 @@ class SimulationEngine:
                 agent=agent,
                 max_range=4,
             )
+            view.downward_samples = downward_samples(self, agent)
             self.latest_agent_views[agent.id] = view
             belief = self.agent_beliefs.setdefault(
                 agent.id,
@@ -353,7 +351,7 @@ class SimulationEngine:
             )
             update_belief_state(
                 belief_state=belief,
-                observations=view.cone_samples,
+                observations=view.cone_samples + view.downward_samples,
                 tick=self.current_tick,
             )
             self.telemetry_log.append(
@@ -379,6 +377,10 @@ class SimulationEngine:
                                 "obscured_by_smoke": sample.obscured_by_smoke,
                             }
                             for sample in view.cone_samples
+                        ],
+                        "downward_samples": [
+                            {"coord": s.coord.__dict__, "is_visible": s.is_visible,
+                             "has_casualty": s.has_casualty} for s in view.downward_samples
                         ],
                         "radial_samples": [
                             {

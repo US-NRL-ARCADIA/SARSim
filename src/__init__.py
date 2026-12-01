@@ -8,6 +8,7 @@ from __future__ import annotations
 from gymnasium.envs.registration import register, registry
 
 _ENVIRONMENTS = {
+    "SARSim-Team-v0": "src.gym_env:SARSimTeamEnv",
     "SARSim-v0": "src.gym_env:SARSimEnv",
     "SARSim-FOV-v0": "src.gym_env:SARSimFOVEnv",
     "SARSim-MiniGrid-v0": "src.gym_env:SARSimMiniGridEnv",
