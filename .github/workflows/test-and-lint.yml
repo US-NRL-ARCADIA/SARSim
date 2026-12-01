@@ -38,6 +38,13 @@ jobs:
       - name: Run tests
         run: uv run pytest
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run UI tests
+        run: node --test tests/ui/*.test.mjs
+
       - name: Verify packaged UI
         run: |
           uv build
@@ -50,6 +57,14 @@ jobs:
               "src/ui/index.html",
               "src/ui/app.js",
               "src/ui/scene3d.js",
+              "src/ui/team-visibility.js",
+              "src/ui/rescue-models.js",
+              "editor/pier_04_storm_recovery.json",
+              "src/utils/bundled_scenarios.py",
+              "src/utils/team_exercises.py",
+              "src/rl/checkpoints/team_rescue.json",
+              "src/rl/checkpoints/utilitarian_rescue_dqn.json",
+              "src/rl/checkpoints/utilitarian_rescue_dqn.safetensors",
               "src/ui/styles.css",
               "src/ui/nrl-official.jpg",
               "src/ui/vendor/golden-layout.esm.js",

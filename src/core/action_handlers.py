@@ -16,6 +16,7 @@ from .interactions import (
     triage,
     unload_casualty,
 )
+from .perception import downward_cells
 
 if TYPE_CHECKING:
     from .engine import SimulationEngine
@@ -46,7 +47,8 @@ def apply_action(engine: SimulationEngine, action: EngineAction) -> None:
         casualty = _require_casualty(engine, action)
         if casualty is None:
             return
-        success, reason = triage(actor, casualty, stable_decay_rate=0.5)
+        contact = downward_cells(engine, actor, min(1, engine.sensor_config.uav_downward_range))
+        success, reason = triage(actor, casualty, stable_decay_rate=0.5, overhead=casualty.coord in contact)
         if success:
             _complete_action(
                 engine,

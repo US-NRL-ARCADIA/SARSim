@@ -41,21 +41,26 @@ class Agent:
     payload: Casualty | None = None
 
 
-def _orientation_delta(orientation: Orientation) -> tuple[int, int]:
-    if orientation is Orientation.NORTH:
-        return 0, -1
-    if orientation is Orientation.SOUTH:
-        return 0, 1
-    if orientation is Orientation.EAST:
-        return 1, 0
-    return -1, 0
+_DIRECTIONS = {
+    Orientation.NORTH: (0, -1), Orientation.EAST: (1, 0),
+    Orientation.SOUTH: (0, 1), Orientation.WEST: (-1, 0),
+}
+
+
+def orientation_delta(orientation: Orientation) -> tuple[int, int]:
+    return _DIRECTIONS[orientation]
+
+
+def coordinate_ahead(agent: Agent) -> Coordinate:
+    dx, dy = orientation_delta(agent.orientation)
+    return Coordinate(agent.coord.x + dx, agent.coord.y + dy, agent.coord.z)
 
 
 def move_forward(agent: Agent, grid: SpatialGrid) -> tuple[bool, str]:
-    """Move the agent one cell forward if allowed."""
-    dx, dy = _orientation_delta(agent.orientation)
-    target = Coordinate(x=agent.coord.x + dx, y=agent.coord.y + dy, z=agent.coord.z)
+    return _move_to(agent, grid, coordinate_ahead(agent))
 
+
+def _move_to(agent: Agent, grid: SpatialGrid, target: Coordinate) -> tuple[bool, str]:
     if not grid.is_in_bounds(target):
         agent.last_error = "OUT_OF_BOUNDS"
         return False, "OUT_OF_BOUNDS"
@@ -76,6 +81,8 @@ def move_forward(agent: Agent, grid: SpatialGrid) -> tuple[bool, str]:
 
     grid.remove_entity(agent.coord, agent)
     agent.coord = target
+    if agent.payload is not None:
+        agent.payload.coord = target
     grid.add_entity(agent.coord, agent)
     agent.last_error = None
     return True, "OK"
@@ -112,25 +119,7 @@ def ascend(agent: Agent, grid: SpatialGrid) -> tuple[bool, str]:
         return False, "ASCEND_NOT_ALLOWED_FOR_UGV"
 
     target = Coordinate(x=agent.coord.x, y=agent.coord.y, z=agent.coord.z + 1)
-    if not grid.is_in_bounds(target):
-        agent.last_error = "OUT_OF_BOUNDS"
-        return False, "OUT_OF_BOUNDS"
-
-    status = grid.evaluate_cell_status(target, agent.agent_class)
-    if status == CellStatus.IMPASSABLE:
-        agent.last_error = "IMPASSABLE"
-        return False, "IMPASSABLE"
-
-    entities = grid.get_entities(target)
-    if any(isinstance(e, Agent) for e in entities):
-        agent.last_error = "COLLISION_OCCURRED"
-        return False, "COLLISION_OCCURRED"
-
-    grid.remove_entity(agent.coord, agent)
-    agent.coord = target
-    grid.add_entity(agent.coord, agent)
-    agent.last_error = None
-    return True, "OK"
+    return _move_to(agent, grid, target)
 
 
 def descend(agent: Agent, grid: SpatialGrid) -> tuple[bool, str]:
@@ -140,22 +129,7 @@ def descend(agent: Agent, grid: SpatialGrid) -> tuple[bool, str]:
         return False, "DESCEND_NOT_ALLOWED_FOR_UGV"
 
     target = Coordinate(x=agent.coord.x, y=agent.coord.y, z=agent.coord.z - 1)
-    if target.z < 1 or not grid.is_in_bounds(target):
+    if target.z < 1:
         agent.last_error = "OUT_OF_BOUNDS"
         return False, "OUT_OF_BOUNDS"
-
-    status = grid.evaluate_cell_status(target, agent.agent_class)
-    if status == CellStatus.IMPASSABLE:
-        agent.last_error = "IMPASSABLE"
-        return False, "IMPASSABLE"
-
-    entities = grid.get_entities(target)
-    if any(isinstance(e, Agent) for e in entities):
-        agent.last_error = "COLLISION_OCCURRED"
-        return False, "COLLISION_OCCURRED"
-
-    grid.remove_entity(agent.coord, agent)
-    agent.coord = target
-    grid.add_entity(agent.coord, agent)
-    agent.last_error = None
-    return True, "OK"
+    return _move_to(agent, grid, target)

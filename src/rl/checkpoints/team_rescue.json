@@ -1,0 +1,119 @@
+{
+  "action_names": [
+    "evacuate",
+    "stabilize",
+    "search",
+    "wait"
+  ],
+  "algorithm": "Shared team Q-learning",
+  "backend": "cpu",
+  "board_size_independent": true,
+  "description": "Coordinates every carrier and flying medic using shared sightings and public search sectors.",
+  "episodes_trained": 500,
+  "held_out_episodes": 32,
+  "held_out_living_rescue_rate": 1.0,
+  "held_out_success_rate": 1.0,
+  "max_steps": 80,
+  "mean_rescued_last_20": 1.8,
+  "mean_reward_last_20": 23.258958333333325,
+  "name": "team_rescue",
+  "observation_contract": "shared-rescue-options-v1",
+  "q_values": {
+    "air:free:routine:search,wait": [
+      0.0,
+      0.0,
+      10.60724436565921,
+      8.038449895802206
+    ],
+    "air:free:routine:stabilize,search,wait": [
+      0.0,
+      1.0695585590527519,
+      8.205035295621157,
+      1.306626637421831
+    ],
+    "air:free:routine:stabilize,wait": [
+      0.0,
+      2.8256486967330985,
+      0.0,
+      8.392054031611227
+    ],
+    "air:free:routine:wait": [
+      0.0,
+      0.0,
+      0.0,
+      10.006589459600136
+    ],
+    "air:free:urgent:stabilize,search,wait": [
+      0.0,
+      14.614245969370332,
+      1.952349321785794,
+      6.224036373116538
+    ],
+    "air:free:urgent:stabilize,wait": [
+      0.0,
+      10.272433075653353,
+      0.0,
+      0.2090079406764659
+    ],
+    "ground:free:routine:evacuate,search,wait": [
+      11.124174968354057,
+      0.0,
+      6.67395873700973,
+      6.306045700223772
+    ],
+    "ground:free:routine:evacuate,stabilize,search,wait": [
+      14.84245809294146,
+      1.934756797251746,
+      0.8586473228333595,
+      1.7730149800012898
+    ],
+    "ground:free:routine:evacuate,stabilize,wait": [
+      14.536452925085708,
+      6.113792133627906,
+      0.0,
+      5.622160960003776
+    ],
+    "ground:free:routine:evacuate,wait": [
+      10.249532405989578,
+      0.0,
+      0.0,
+      6.915654832142969
+    ],
+    "ground:free:routine:search,wait": [
+      0.0,
+      0.0,
+      9.263966375510279,
+      6.52059048542107
+    ],
+    "ground:free:routine:wait": [
+      0.0,
+      0.0,
+      0.0,
+      8.882747554005944
+    ],
+    "ground:free:urgent:evacuate,search,wait": [
+      11.345334360749138,
+      0.0,
+      5.122303981385335,
+      4.418512139789902
+    ],
+    "ground:free:urgent:evacuate,wait": [
+      11.08231503320584,
+      0.0,
+      0.0,
+      5.1119795466989055
+    ],
+    "ground:loaded:routine:evacuate,wait": [
+      11.800458377996252,
+      0.0,
+      0.0,
+      9.579452950683796
+    ]
+  },
+  "seed": 42,
+  "training_grid_sizes": [
+    8,
+    9,
+    10
+  ]
+}

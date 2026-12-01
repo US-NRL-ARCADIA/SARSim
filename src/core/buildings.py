@@ -60,6 +60,8 @@ class Building:
                     continue
                 grid.remove_entity(agent.coord, agent)
                 agent.coord = target
+                if agent.payload is not None:
+                    agent.payload.coord = target
                 grid.add_entity(agent.coord, agent)
                 break
             agent.damage_status = DamageStatus.DAMAGED

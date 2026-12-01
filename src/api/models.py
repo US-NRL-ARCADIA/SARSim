@@ -98,6 +98,7 @@ class BeliefCellModel(BaseModel):
 
 
 class AgentObservationModel(BaseModel):
+    downward_samples: list[ObservationSampleModel] = Field(default_factory=list)
     cone_samples: list[ObservationSampleModel]
     radial_samples: list[ObservationSampleModel]
 
@@ -177,6 +178,7 @@ class ZoneStateModel(BaseModel):
 
 
 class SensorStateModel(BaseModel):
+    uav_downward_range: int
     regime: str
     range: int
     cone_angle_degrees: float
@@ -184,6 +186,9 @@ class SensorStateModel(BaseModel):
 
 
 class StateSnapshotModel(BaseModel):
+    scenario_name: str | None = None
+    setting: str = ""
+    rescued_count: int = 0
     tick: int
     temporal_constraint: TemporalConstraintStateModel | None = None
     ended: bool = False
@@ -235,10 +240,12 @@ class GenerateScenarioRequest(BaseModel):
 
 
 class TrainingStartRequest(BaseModel):
+    algorithm: str = "dqn"
     name: str = Field(default="sarsim_dqn", min_length=1, max_length=80)
     episodes: int = Field(default=250, ge=1, le=100_000)
     max_steps: int = Field(default=240, ge=10, le=10_000)
     grid_size: int = Field(default=10, ge=4, le=20)
+    min_grid_size: int = Field(default=6, ge=4, le=20)
     seed: int = 42
     hidden_size: int = Field(default=128, ge=16, le=1024)
     batch_size: int = Field(default=64, ge=8, le=1024)

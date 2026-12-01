@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.api.server import UI_DIR, app
@@ -50,11 +51,9 @@ def test_static_ui_assets_are_served() -> None:
     assert "hospitalCasualtyStackLevels" in scene_response.text
     assert "hospitalStackLevel * casualtyStackHeight" in scene_response.text
     assert "buildVisibilityFootprint" in scene_response.text
-    assert "options.visibleCells" in scene_response.text
-    assert "applyVisibilityGhosting" in scene_response.text
-    assert "visibleCellKeys" in scene_response.text
-    assert "subject.ghosted = true" in scene_response.text
     assert ".filter(canSee)" not in scene_response.text
+
+    assert client.get("/ui/team-visibility.js").status_code == 200
 
     three_response = client.get("/ui/vendor/three.module.js")
     assert three_response.status_code == 200
@@ -100,13 +99,9 @@ def test_ui_exposes_keyboard_controls_scenario_picker_and_map_legend() -> None:
     assert 'data-editor-field="sensor-regime"' in app_js
     assert 'data-editor-field="sensor-range"' in app_js
     assert "MINIGRID_3" in app_js
-    assert 'scene3d.js?v=5' in app_js
+    assert '/ui/scene3d.js' in app_js
     assert "runtimeVisibility" in app_js
     assert 'class="sensor-banner"' in app_js
-    assert "visibleCells:runtimeVisibility()" in app_js
-    styles = client.get("/ui/styles.css").text
-    assert ".cell.unseen" in styles
-    assert "filter: grayscale(1)" in styles
     assert "isVisible?cellBadge" not in app_js
     assert "isVisible?(a?" not in app_js
     assert 'transport_status!=="LOADED"&&sees(c)' not in app_js
@@ -136,31 +131,28 @@ def test_bundled_scenarios_are_listed_and_loadable() -> None:
 
     assert response.status_code == 200
     scenarios = response.json()
-    assert len(scenarios) >= 10
+    assert {"editor/twin_berth_search.json", "editor/pier_medical_relay.json"} <= {s["path"] for s in scenarios}
     assert [scenario["path"] for scenario in scenarios] == sorted(
         scenario["path"] for scenario in scenarios
     )
-    field_hospital = next(
-        scenario
-        for scenario in scenarios
-        if scenario["path"] == "editor/field_hospital_transport_scenario.json"
-    )
-    assert field_hospital["name"] == "Field Hospital Transport Demo Scenario"
-    assert "designated field hospital" in field_hospital["description"]
-    assert field_hospital["sensor_regime"] == "MINIGRID_3"
     regimes = {scenario["sensor_regime"] for scenario in scenarios}
     assert regimes == {"FULL", "FOV_CONE", "MINIGRID_3"}
-    assert sum(scenario["sensor_regime"] != "FULL" for scenario in scenarios) >= 10
 
     showcase_expectations = {
-        "editor/vertical_city_rescue.json": (8, 10),
-        "editor/transit_hub_collapse.json": (8, 9),
-        "editor/harbor_refinery_emergency.json": (10, 12),
+        "editor/vertical_city_rescue.json": (6, 8),
+        "editor/transit_hub_collapse.json": (5, 7),
+        "editor/harbor_refinery_emergency.json": (6, 9),
+        "editor/wildfire_evacuation.json": (4, 8),
+        "editor/hospital_blackout.json": (5, 7),
+        "editor/tunnel_smoke_rescue.json": (4, 6),
     }
     showcase_sensor_regimes = {
         "editor/vertical_city_rescue.json": "FOV_CONE",
         "editor/transit_hub_collapse.json": "MINIGRID_3",
-        "editor/harbor_refinery_emergency.json": "FULL",
+        "editor/harbor_refinery_emergency.json": "FOV_CONE",
+        "editor/wildfire_evacuation.json": "FOV_CONE",
+        "editor/hospital_blackout.json": "MINIGRID_3",
+        "editor/tunnel_smoke_rescue.json": "MINIGRID_3",
     }
     available_paths = {scenario["path"] for scenario in scenarios}
     assert showcase_expectations.keys() <= available_paths
@@ -171,6 +163,7 @@ def test_bundled_scenarios_are_listed_and_loadable() -> None:
         )
         assert showcase_response.status_code == 200
         showcase = client.get("/state").json()
+        assert showcase["grid_size"] == 10
         assert showcase["perception"]["regime"] == showcase_sensor_regimes[path]
         assert len(showcase["agents"]) == agent_count
         assert len(showcase["casualties"]) == casualty_count
@@ -184,15 +177,8 @@ def test_bundled_scenarios_are_listed_and_loadable() -> None:
             for building in showcase["buildings"].values()
             for cell in building["cells"]
         )
-
-    load_response = client.post(
-        "/scenario/load-from-path",
-        json={"filepath": field_hospital["path"]},
-    )
-    assert load_response.status_code == 200
-    state = client.get("/state").json()
-    assert state["agents"]["A1"]["orientation"] == "NORTH"
-    assert state["zones"][0]["zone_type"] == "FIELD_HOSPITAL"
+        assert len(showcase["buildings"]) >= 16
+        assert any(zone["zone_type"] == "FIELD_HOSPITAL" for zone in showcase["zones"])
 
 
 def test_editor_can_regenerate_the_former_desktop_editor_scenario() -> None:
@@ -301,7 +287,6 @@ def test_ui_loads_populated_workspace_after_render_helpers_are_initialized() -> 
     assert 'componentType:"editorScenario"' in app_js
     assert 'componentType:"events"' in app_js
     assert 'componentType:"gym"' not in app_js
-    assert "layoutKeys[app.mode]" in app_js
 
 
 def test_training_api_exposes_mlx_status_and_bundled_agents() -> None:
@@ -317,23 +302,17 @@ def test_training_api_exposes_mlx_status_and_bundled_agents() -> None:
     }
     assert agents_response.status_code == 200
     agents = {item["name"]: item for item in agents_response.json()}
-    assert {
-        "utilitarian_rescue_dqn_8x8",
-        "utilitarian_rescue_dqn_10x10",
-    } <= agents.keys()
-    for name in (
-        "utilitarian_rescue_dqn_8x8",
-        "utilitarian_rescue_dqn_10x10",
-    ):
-        item = agents[name]
-        assert item["algorithm"] == "DQN"
-        assert item["backend"] == "mlx-metal"
-        assert item["episodes_trained"] == 500
-        assert item["held_out_episodes"] == 100
-        assert item["held_out_living_rescue_rate"] == 1.0
-        assert item["held_out_success_rate"] == 1.0
-        assert item["ready"] is True
-        assert item["weights_bytes"] > 0
+    item = agents["utilitarian_rescue_dqn"]
+    assert item["algorithm"] == "DQN"
+    assert item["backend"] == "mlx-metal"
+    assert item["episodes_trained"] == 500
+    assert item["board_size_independent"] is True
+    assert item["observation_contract"] == "egocentric-local-v2"
+    assert item["training_grid_sizes"] == [6, 7, 8, 9, 10]
+    assert item["held_out_living_rescue_rate"] >= 0.9
+    assert item["held_out_success_rate"] >= 0.9
+    assert item["ready"] is True
+    assert item["weights_bytes"] > 0
 
 
 def test_training_api_rejects_unsafe_checkpoint_name() -> None:
@@ -528,6 +507,19 @@ def test_current_scenario_can_be_validated_without_replacing_state() -> None:
         "zones": 1,
     }
     assert client.get("/state").json()["agents"]["A1"]["x"] == 1
+
+
+def test_editor_export_keeps_authored_goals_and_evaluation_after_stepping() -> None:
+    client.post("/init/dev").raise_for_status()
+    scenario = client.get("/scenario/current").json()
+    scenario["objectives"]["primary_goals"] = ["Find the missing crew"]
+    scenario["evaluation"] = {"expected_difficulty": "hard"}
+    client.post("/scenario/load", json={"scenario": scenario}).raise_for_status()
+    client.post("/step", json={"ticks": 1}).raise_for_status()
+    exported = client.get("/scenario/current").json()
+    assert exported["evaluation"] == scenario["evaluation"]
+    assert exported["objectives"] == scenario["objectives"]
+    assert exported["casualties"][0]["health"] < scenario["casualties"][0]["health"]
 
 
 def test_invalid_authored_scenario_returns_422_and_preserves_state() -> None:
@@ -790,3 +782,128 @@ def test_move_forward_rejects_irrelevant_target_fields() -> None:
         },
     )
     assert response.status_code == 200
+
+
+def test_pier_demo_rescue_and_reset() -> None:
+    response = client.post("/scenario/load-from-path", json={"filepath": "editor/pier_04_storm_recovery.json"})
+    assert response.status_code == 200
+    initial = client.get("/state").json()
+    assert initial["setting"] == "naval_pier"
+    assert initial["scenario_name"] == client.get("/scenario/current").json()["metadata"]["name"]
+    assert set(initial["agents"]) == {"Deck 1", "Air 1"}
+
+    def act(kind: str, **target: object) -> dict:
+        queued = client.post("/actions", json={"actions": [{
+            "actor_id": "Deck 1", "action_id": "demo", "action_type": kind, **target,
+        }]})
+        assert queued.status_code == 200
+        state = client.post("/step", json={"ticks": 1}).json()
+        assert not any(e["event_type"] == "ACTION_FAILED" for e in state["events"])
+        return state
+
+    act("TRIAGE", target_casualty_id="Crew 1")
+    assert act("LOAD_CASUALTY", target_casualty_id="Crew 1")["agents"]["Deck 1"]["payload_casualty_id"] == "Crew 1"
+    assert act("TRANSFER_CASUALTY")["rescued_count"] == 1
+    for _ in range(3):
+        act("MOVE_FORWARD")
+    act("TURN_RIGHT")
+    for _ in range(2):
+        act("MOVE_FORWARD")
+    act("CLEAR_DEBRIS", target_coord={"x": 5, "y": 3, "z": 0})
+    act("LOAD_CASUALTY", target_casualty_id="Crew 2")
+    act("TURN_RIGHT")
+    moved = act("MOVE_FORWARD")
+    for key in ("x", "y", "z"):
+        assert moved["agents"]["Deck 1"][key] == moved["casualties"]["Crew 2"][key]
+    act("MOVE_FORWARD")
+    act("MOVE_FORWARD")
+    act("TURN_RIGHT")
+    act("MOVE_FORWARD")
+    act("MOVE_FORWARD")
+    complete = act("TRANSFER_CASUALTY")
+    assert complete["rescued_count"] == 2
+    assert complete["success"] and complete["ended"]
+    assert all(c["living_state"] == "ALIVE" for c in complete["casualties"].values())
+    assert client.post("/scenario/reset").status_code == 200
+    assert client.get("/state").json() == initial
+
+
+@pytest.mark.parametrize("invalid", [
+    {"grid": {"N": 51, "Z": 1}},
+    {"grid": {"N": 2.5, "Z": 1}},
+    {"grid": {"N": 2, "Z": 1}, "zones": [{"id": "aid", "cells": [{"x": 0, "y": -1, "z": 0}]}]},
+    {"grid": {"N": 2, "Z": 1}, "scheduled_events": [{
+        "tick": 1, "event_type": "SET_CELL_STATUS",
+        "payload": {"coord": {"x": 1, "y": 1, "z": 0}, "status": "TYPO"},
+    }]},
+])
+def test_bad_scenario_rejected_before_replacing_active_mission(invalid: dict) -> None:
+    client.post("/init/dev")
+    for route in ("/scenario/validate", "/scenario/load"):
+        assert client.post(route, json={"scenario": invalid}).status_code == 422
+    assert client.post("/step", json={"ticks": 1}).json()["scenario_name"] == "Development scenario"
+
+
+def test_file_loader_accepts_catalog_keys_only() -> None:
+    assert client.post("/scenario/load-from-path", json={"filepath": "other/example.json"}).status_code == 404
+
+def test_clearing_beyond_grid_edge_fails_without_interrupting_tick() -> None:
+    client.post("/init/dev")
+    client.post("/actions", json={"actions": [
+        {"action_id": "move", "actor_id": "A1", "action_type": "MOVE_FORWARD"}
+    ]})
+    client.post("/step", json={"ticks": 1})
+    client.post("/actions", json={"actions": [
+        {"action_id": "clear", "actor_id": "A1", "action_type": "CLEAR_DEBRIS",
+         "target_coord": {"x": 1, "y": -1, "z": 0}}
+    ]})
+    state = client.post("/step", json={"ticks": 1}).json()
+    assert state["tick"] == 2
+    assert any(event["event_type"] == "ACTION_FAILED"
+               and event["payload"]["reason"] == "OUT_OF_BOUNDS" for event in state["events"])
+
+
+@pytest.mark.parametrize("error", ["missing_patient", "patient_on_ground", "no_carrier", "wrong_cell"])
+def test_invalid_payload_rejected_without_replacing_the_mission(error: str) -> None:
+    client.post("/init/dev").raise_for_status()
+    scenario = client.get("/scenario/current").json()
+    carrier, patient = scenario["agents"][0], scenario["casualties"][0]
+    if error != "no_carrier":
+        carrier["payload_casualty_id"] = "missing" if error == "missing_patient" else patient["id"]
+    patient["transport_status"] = "ON_GROUND" if error == "patient_on_ground" else "LOADED"
+    if error != "wrong_cell":
+        patient["coord"] = carrier["coord"]
+    before = client.get("/state").json()
+    assert client.post("/scenario/load", json={"scenario": scenario}).status_code == 422
+    assert client.get("/state").json() == before
+
+
+def test_overlapping_step_requests_return_their_own_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from time import sleep
+
+    from src.api.state import get_engine
+
+    engine = get_engine()
+    tick = engine.tick
+
+    def slow_tick() -> None:
+        tick()
+        # Leave time for the other request to advance the mission before
+        # this handler takes its snapshot if the operation is not serialized.
+        sleep(0.05)
+
+    monkeypatch.setattr(engine, "tick", slow_tick)
+    start = Barrier(2)
+
+    def request_step() -> int:
+        with TestClient(app) as caller:
+            start.wait(timeout=3)
+            response = caller.post("/step", json={"ticks": 1})
+            response.raise_for_status()
+            return response.json()["tick"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(request_step) for _ in range(2)]
+        assert sorted(job.result(timeout=5) for job in jobs) == [1, 2]

@@ -5,7 +5,7 @@
 SARSim now has one installation and one application process:
 
 1. `uv` installs Python 3.12 and packages from `uv.lock`.
-2. FastAPI hosts the simulation API and browser workspace on port 8000.
+2. FastAPI hosts the simulation API and browser workspace on one local port.
 3. The workspace in `src/ui/` uses vendored GoldenLayout and plain JavaScript.
 4. The visual scenario editor is a workspace panel, not a desktop app.
 5. `src/gym_env.py` provides the registered `SARSim-v0` Gymnasium environment.
@@ -22,7 +22,7 @@ uv run mypy src
 uv run --frozen --no-dev sarsim
 ```
 
-Open <http://127.0.0.1:8000>. API docs are at `/docs`.
+Open the Studio URL printed at startup. API docs are at `/docs` on the same port.
 
 ## Important files
 

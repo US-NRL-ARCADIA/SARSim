@@ -434,3 +434,14 @@ def test_breach_entryway_raises_integrity_and_clears_debris() -> None:
 
     # Debris should be cleared at ground level.
     assert grid.get_cell_status(cell_coord) == CellStatus.UNOCCUPIED
+
+def test_two_carriers_cannot_claim_the_same_patient() -> None:
+    first = Agent("A", Coordinate(1, 1, 0), Orientation.NORTH, AgentClass.UGV)
+    second = Agent("B", Coordinate(2, 1, 0), Orientation.WEST, AgentClass.UGV)
+    for state, pickup in [(LivingState.ALIVE, load_casualty), (LivingState.DECEASED, retrieve_body)]:
+        patient = Casualty("C", Coordinate(1, 0, 0), 50, 0, False, TriageState.UNKNOWN,
+                           "ON_GROUND", state)
+        assert pickup(first, patient) == (True, "OK")
+        assert pickup(second, patient) == (False, "CASUALTY_LOADED")
+        assert first.payload is patient and second.payload is None
+        assert unload_casualty(first) == (True, "OK")

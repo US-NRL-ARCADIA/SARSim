@@ -1,0 +1,319 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "scenario_id": "pier-04",
+    "name": "Pier 04 \u00b7 Storm recovery",
+    "setting": "naval_pier",
+    "description": "A squall has scattered cargo across the service pier. Bring both injured crew members to the marked aid station. Deck 1 starts facing the first casualty."
+  },
+  "grid": {
+    "N": 8,
+    "Z": 2,
+    "cells": [
+      {
+        "coord": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 5,
+          "y": 1,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 6,
+          "y": 1,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 7,
+          "y": 1,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 6,
+          "y": 5,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 7,
+          "y": 5,
+          "z": 0
+        },
+        "status": "IMPASSABLE"
+      },
+      {
+        "coord": {
+          "x": 5,
+          "y": 3,
+          "z": 0
+        },
+        "status": "PASSABLE"
+      },
+      {
+        "coord": {
+          "x": 1,
+          "y": 4,
+          "z": 0
+        },
+        "status": "PASSABLE"
+      }
+    ],
+    "smoke": [
+      {
+        "coord": {
+          "x": 6,
+          "y": 4,
+          "z": 0
+        },
+        "density": 0.6
+      }
+    ]
+  },
+  "agents": [
+    {
+      "id": "Deck 1",
+      "coord": {
+        "x": 2,
+        "y": 6,
+        "z": 0
+      },
+      "orientation": "NORTH",
+      "agent_class": "UGV"
+    },
+    {
+      "id": "Air 1",
+      "coord": {
+        "x": 5,
+        "y": 4,
+        "z": 1
+      },
+      "orientation": "WEST",
+      "agent_class": "UAV"
+    }
+  ],
+  "casualties": [
+    {
+      "id": "Crew 1",
+      "coord": {
+        "x": 2,
+        "y": 5,
+        "z": 0
+      },
+      "health": 96,
+      "decay_rate": 0.45,
+      "is_covered": false,
+      "triage_state": "UNKNOWN",
+      "transport_status": "ON_GROUND",
+      "living_state": "ALIVE"
+    },
+    {
+      "id": "Crew 2",
+      "coord": {
+        "x": 5,
+        "y": 3,
+        "z": 0
+      },
+      "health": 90,
+      "decay_rate": 0.7,
+      "is_covered": true,
+      "triage_state": "UNKNOWN",
+      "transport_status": "ON_GROUND",
+      "living_state": "ALIVE"
+    }
+  ],
+  "buildings": [
+    {
+      "id": "Pier office",
+      "cells": [
+        {
+          "coord": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        },
+        {
+          "coord": {
+            "x": 0,
+            "y": 1,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        },
+        {
+          "coord": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        }
+      ]
+    },
+    {
+      "id": "Supply store",
+      "cells": [
+        {
+          "coord": {
+            "x": 5,
+            "y": 1,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        },
+        {
+          "coord": {
+            "x": 6,
+            "y": 1,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        },
+        {
+          "coord": {
+            "x": 7,
+            "y": 1,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        }
+      ]
+    },
+    {
+      "id": "Pump house",
+      "cells": [
+        {
+          "coord": {
+            "x": 6,
+            "y": 5,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        },
+        {
+          "coord": {
+            "x": 7,
+            "y": 5,
+            "z": 0
+          },
+          "integrity": 1.0,
+          "collapsed": false
+        }
+      ]
+    }
+  ],
+  "zones": [
+    {
+      "id": "Pier aid station",
+      "zone_type": "FIELD_HOSPITAL",
+      "labels": [
+        "medical-dropoff"
+      ],
+      "cells": [
+        {
+          "x": 1,
+          "y": 6,
+          "z": 0
+        },
+        {
+          "x": 1,
+          "y": 7,
+          "z": 0
+        }
+      ]
+    },
+    {
+      "id": "Flight pad",
+      "zone_type": "EXTRACTION",
+      "labels": [
+        "flight-deck"
+      ],
+      "cells": [
+        {
+          "x": 5,
+          "y": 6,
+          "z": 0
+        },
+        {
+          "x": 6,
+          "y": 6,
+          "z": 0
+        }
+      ]
+    }
+  ],
+  "scheduled_events": [
+    {
+      "event_id": "pump-house-smoke",
+      "tick": 12,
+      "event_type": "SMOKE_INCREASE",
+      "payload": {
+        "coord": {
+          "x": 6,
+          "y": 4,
+          "z": 0
+        },
+        "density": 0.85
+      }
+    }
+  ],
+  "objectives": {
+    "primary_goals": [
+      "Transfer both crew members to the pier aid station"
+    ],
+    "temporal_constraint": {
+      "type": "rescue_count",
+      "target_count": 2,
+      "deadline_cycles": 80
+    }
+  },
+  "evaluation": {
+    "expected_difficulty": "easy"
+  },
+  "perception": {
+    "regime": "FULL",
+    "range": 4,
+    "cone_angle_degrees": 90
+  }
+}

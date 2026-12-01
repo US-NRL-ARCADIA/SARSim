@@ -20,7 +20,7 @@ from src.api.models import (
 )
 from src.core.engine import SimulationEngine
 from src.core.events import Event
-from src.core.perception import SensorRegime, perception_filter_for
+from src.core.perception import SensorRegime, downward_samples, perception_filter_for
 from src.core.sensors import ObservationSample, get_agent_view
 from src.core.types import CellStatus
 
@@ -78,6 +78,7 @@ def telemetry_frame_from_engine(engine: SimulationEngine, agent_id: str) -> Tele
         tick=engine.current_tick,
         agent_id=agent_id,
         observation=AgentObservationModel(
+            downward_samples=[_observation_sample_to_model(s) for s in downward_samples(engine, agent)],
             cone_samples=[_observation_sample_to_model(sample) for sample in view.cone_samples],
             radial_samples=[_observation_sample_to_model(sample) for sample in view.radial_samples],
         ),
@@ -185,6 +186,7 @@ def sensor_state_from_engine(engine: SimulationEngine) -> SensorStateModel:
         regime=config.regime.value,
         range=config.max_range,
         cone_angle_degrees=config.cone_angle_degrees,
+        uav_downward_range=config.uav_downward_range,
         visible_cells_by_agent=visible_cells_by_agent,
     )
 
@@ -198,7 +200,7 @@ def temporal_constraint_from_engine(engine: SimulationEngine) -> TemporalConstra
         type=str(constraint["type"]),
         target_count=int(constraint["target_count"]),
         deadline_cycles=deadline,
-        rescued_count=engine.rescued_count,
+        rescued_count=engine.objective_count,
         cycles_remaining=max(0, deadline - engine.current_tick),
     )
 

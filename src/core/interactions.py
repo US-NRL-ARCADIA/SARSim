@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .agents import Agent
+from .agents import Agent, AgentClass
 from .buildings import BuildingCell
 from .casualties import Casualty, LivingState, TriageState
 from .geometry import are_adjacent
@@ -10,7 +10,7 @@ from .grid import Coordinate, SpatialGrid
 from .types import CellStatus, TransportStatus
 
 
-def triage(agent: Agent, casualty: Casualty, stable_decay_rate: float) -> tuple[bool, str]:
+def triage(agent: Agent, casualty: Casualty, stable_decay_rate: float, *, overhead: bool = False) -> tuple[bool, str]:
     """Perform triage on a casualty."""
     if casualty.living_state is not LivingState.ALIVE:
         return False, "CASUALTY_NOT_ALIVE"
@@ -18,10 +18,14 @@ def triage(agent: Agent, casualty: Casualty, stable_decay_rate: float) -> tuple[
         return False, "CASUALTY_COVERED_BLOCKS_TRIAGE"
     if agent.coord == casualty.coord:
         return False, "COLOCATED_NOT_ALLOWED"
-    if not are_adjacent(agent.coord, casualty.coord):
+    if casualty.transport_status == TransportStatus.LOADED:
+        return False, "CASUALTY_LOADED"
+    direct_contact = (overhead and agent.agent_class is AgentClass.UAV
+                      and agent.coord == Coordinate(casualty.coord.x, casualty.coord.y, casualty.coord.z + 1))
+    if not direct_contact and not are_adjacent(agent.coord, casualty.coord):
         return False, "NOT_ADJACENT"
 
-    casualty.decay_rate = stable_decay_rate
+    casualty.decay_rate = min(casualty.decay_rate, stable_decay_rate)
     casualty.triage_state = TriageState.MINOR
     return True, "OK"
 
@@ -39,6 +43,8 @@ def clear_debris(
         return False, "NOT_ADJACENT"
 
     ground_coord = Coordinate(x=coord.x, y=coord.y, z=0)
+    if not grid.is_in_bounds(coord):
+        return False, "OUT_OF_BOUNDS"
     if grid.get_cell_status(ground_coord) != CellStatus.PASSABLE:
         return False, "NO_DEBRIS"
 
@@ -51,6 +57,8 @@ def clear_debris(
 
 def retrieve_body(agent: Agent, casualty: Casualty) -> tuple[bool, str]:
     """Retrieve a deceased casualty into the agent's payload."""
+    if casualty.transport_status == TransportStatus.LOADED:
+        return False, "CASUALTY_LOADED"
     if casualty.living_state is not LivingState.DECEASED:
         return False, "CASUALTY_NOT_DECEASED"
     if casualty.is_covered:
@@ -74,6 +82,8 @@ def load_casualty(
     hospital_casualty_ids_by_zone: dict[str, list[str]] | None = None,
 ) -> tuple[bool, str]:
     """Load a living casualty into the agent payload for transport."""
+    if casualty.transport_status == TransportStatus.LOADED:
+        return False, "CASUALTY_LOADED"
     if casualty.living_state is not LivingState.ALIVE:
         return False, "CASUALTY_NOT_ALIVE"
     if casualty.is_covered:

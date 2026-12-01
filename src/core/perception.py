@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
-from .agents import Agent
+from .agents import Agent, AgentClass
 from .grid import Coordinate
-from .sensors import observe_targets, raycast_cone
+from .sensors import ObservationSample, observe_targets, raycast_cone
+from .types import CellStatus
 
 if TYPE_CHECKING:
     from .engine import SimulationEngine
@@ -27,6 +28,38 @@ class SensorConfig:
     regime: SensorRegime = SensorRegime.FULL
     max_range: int = 4
     cone_angle_degrees: float = 90.0
+    uav_downward_range: int = 1
+
+    def __post_init__(self) -> None:
+        if type(self.uav_downward_range) is not int or not 0 <= self.uav_downward_range <= 10:
+            raise ValueError("uav_downward_range must be an integer between 0 and 10")
+
+
+def downward_cells(engine: SimulationEngine, observer: Agent, depth: int) -> set[Coordinate]:
+    """Visible column below a UAV; a blocking cell is visible but ends the column."""
+    if observer.agent_class is not AgentClass.UAV or not depth:
+        return set()
+    origin = observer.coord
+    roofs = _opaque_building_cells(engine)
+    visible = set()
+    for dz in range(min(depth, origin.z) + 1):
+        coord = Coordinate(origin.x, origin.y, origin.z - dz)
+        if dz:
+            visible.add(coord)
+        if (coord in roofs or engine.grid.get_cell_status(coord) == CellStatus.IMPASSABLE
+                or engine.grid.get_smoke_density(coord) > 0):
+            break
+    return visible
+
+
+def downward_samples(engine: SimulationEngine, observer: Agent) -> list[ObservationSample]:
+    visible = downward_cells(engine, observer, engine.sensor_config.uav_downward_range)
+    patients = {p.coord for p in engine.casualties.values()}
+    return [
+        ObservationSample(c, True, engine.grid.get_cell_status(c), engine.grid.get_smoke_density(c),
+                          c in patients, False)
+        for c in sorted(visible, key=lambda c: -c.z)
+    ]
 
 
 class PerceptionFilter(Protocol):
@@ -66,6 +99,7 @@ class FieldOfViewConeFilter:
     max_range: int = 4
     angle_degrees: float = 90.0
     smoke_obscures_at: float = 0.0
+    uav_downward_range: int = 1
 
     def __post_init__(self) -> None:
         if self.max_range <= 0:
@@ -95,7 +129,8 @@ class FieldOfViewConeFilter:
             smoke_obscures_at=self.smoke_obscures_at,
             opaque_coords=_opaque_building_cells(engine),
         )
-        return {observer.coord, *(sample.coord for sample in observations if sample.is_visible)}
+        visible = {observer.coord, *(sample.coord for sample in observations if sample.is_visible)}
+        return visible | downward_cells(engine, observer, self.uav_downward_range)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +139,7 @@ class MiniGridThreeWideFilter:
 
     max_range: int = 4
     smoke_obscures_at: float = 0.0
+    uav_downward_range: int = 1
 
     def __post_init__(self) -> None:
         if self.max_range <= 0:
@@ -147,7 +183,8 @@ class MiniGridThreeWideFilter:
             smoke_obscures_at=self.smoke_obscures_at,
             opaque_coords=_opaque_building_cells(engine),
         )
-        return {observer.coord, *(sample.coord for sample in observations if sample.is_visible)}
+        visible = {observer.coord, *(sample.coord for sample in observations if sample.is_visible)}
+        return visible | downward_cells(engine, observer, self.uav_downward_range)
 
 
 def perception_filter_for(config: SensorConfig) -> PerceptionFilter:
@@ -155,10 +192,11 @@ def perception_filter_for(config: SensorConfig) -> PerceptionFilter:
     if config.regime is SensorRegime.FULL:
         return FullObservationFilter()
     if config.regime is SensorRegime.MINIGRID_3:
-        return MiniGridThreeWideFilter(max_range=config.max_range)
+        return MiniGridThreeWideFilter(max_range=config.max_range, uav_downward_range=config.uav_downward_range)
     return FieldOfViewConeFilter(
         max_range=config.max_range,
         angle_degrees=config.cone_angle_degrees,
+        uav_downward_range=config.uav_downward_range,
     )
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any
 
 from src.core.agents import Agent, AgentClass, Orientation
@@ -37,6 +38,7 @@ def serialize_engine_state(engine: SimulationEngine) -> SerializedState:
                 or float(engine.grid.smoke_grid[x, y, z]) != 0.0
             ],
         },
+        "scenario_metadata": dict(engine.scenario_metadata),
         "tick": engine.current_tick,
         "agents": [
             {
@@ -135,6 +137,7 @@ def deserialize_engine_state(data: SerializedState) -> SimulationEngine:
 
     engine = SimulationEngine(grid=grid)
     engine.sensor_config = _deserialize_sensor_config(data.get("perception", {}))
+    engine.scenario_metadata = dict(data.get("scenario_metadata", {}))
     engine.current_tick = int(data.get("tick", 0))
 
     casualties_by_id: dict[str, Casualty] = {}
@@ -249,7 +252,7 @@ def serialize_scenario_definition(
     """Serialize an engine into a research-grade scenario definition."""
     return {
         "schema_version": "1.0",
-        "metadata": metadata or {},
+        "metadata": dict(engine.scenario_metadata) if metadata is None else metadata,
         "grid": {
             "N": engine.grid.N,
             "Z": engine.grid.Z,
@@ -323,11 +326,28 @@ def serialize_scenario_definition(
 
 def deserialize_scenario_definition(data: ScenarioDefinition) -> dict[str, Any]:
     """Normalize a scenario definition into a validated in-memory dictionary."""
+    if not isinstance(data, dict) or not isinstance(data.get("grid"), dict):
+        raise TypeError("scenario.grid must be an object")
+    grid = data["grid"]
+    for key, maximum in (("N", 50), ("Z", 10)):
+        value = grid.get(key)
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError(f"grid.{key} must be an integer between 1 and {maximum}")
+    for field in ("metadata", "objectives", "evaluation"):
+        if not isinstance(data.get(field, {}), dict):
+            raise TypeError(f"{field} must be an object")
+    for owner, key in [
+        (grid, "cells"), (grid, "smoke"),
+        *((data, field) for field in ("agents", "casualties", "buildings", "zones", "scheduled_events")),
+    ]:
+        entries = owner.get(key, [])
+        if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+            raise ValueError(f"{key} must be an array of objects")
     objectives = dict(data.get("objectives", {}))
     constraint = objectives.get("temporal_constraint")
     if constraint is not None:
-        if not isinstance(constraint, dict) or constraint.get("type") != "rescue_count":
-            raise ValueError("objectives.temporal_constraint must have type 'rescue_count'")
+        if not isinstance(constraint, dict) or constraint.get("type") not in ("rescue_count", "living_rescue_count"):
+            raise ValueError("objectives.temporal_constraint must have type 'rescue_count' or 'living_rescue_count'")
         target_count = constraint.get("target_count")
         deadline_cycles = constraint.get("deadline_cycles")
         if (
@@ -340,7 +360,7 @@ def deserialize_scenario_definition(data: ScenarioDefinition) -> dict[str, Any]:
         if target_count < 1 or deadline_cycles < 1:
             raise ValueError("target_count and deadline_cycles must be positive integers")
         objectives["temporal_constraint"] = {
-            "type": "rescue_count",
+            "type": constraint["type"],
             "target_count": target_count,
             "deadline_cycles": deadline_cycles,
         }
@@ -373,24 +393,60 @@ def build_engine_from_scenario_definition(data: ScenarioDefinition) -> Simulatio
     grid_data = scenario["grid"]
     grid = SpatialGrid(N=grid_data["N"], Z=grid_data["Z"])
 
+    def checked_coord(raw: dict[str, int]) -> Coordinate:
+        if not isinstance(raw, dict) or any(type(raw.get(k)) is not int for k in ("x", "y", "z")):
+            raise ValueError("Coordinates must contain integer x, y and z")
+        coord = _deserialize_coordinate_from_dict(raw)
+        if not grid.is_in_bounds(coord):
+            raise ValueError(f"Coordinate outside the grid: {coord}")
+        return coord
+
+    for kind in ("agents", "casualties", "buildings", "zones"):
+        ids: set[str] = set()
+        for item in scenario[kind]:
+            identifier = item.get("id")
+            if not isinstance(identifier, str) or not identifier.strip() or identifier in ids:
+                raise ValueError(f"{kind} require unique, non-empty string IDs")
+            ids.add(identifier)
+    for zone in scenario["zones"]:
+        if not isinstance(zone.get("cells"), list):
+            raise TypeError("Zone cells must be an array")
+        for zone_coord in zone["cells"]:
+            checked_coord(zone_coord)
+        if not isinstance(zone.get("labels", []), list):
+            raise TypeError("Zone labels must be a list")
+    for event in scenario["scheduled_events"]:
+        if type(event.get("tick")) is not int or event["tick"] < 1:
+            raise ValueError("Scheduled event tick must be a positive integer")
+        if event.get("event_type") in ("SMOKE_INCREASE", "SET_CELL_STATUS"):
+            payload = event.get("payload")
+            if not isinstance(payload, dict):
+                raise ValueError("Scheduled event payload must be an object")
+            checked_coord(payload["coord"])
+            if event["event_type"] == "SMOKE_INCREASE":
+                _checked_number(payload["density"], "smoke density", 0, 1)
+            else:
+                CellStatus[payload["status"]]
+
     for cell in grid_data["cells"]:
-        coord = _deserialize_coordinate_from_dict(cell["coord"])
+        coord = checked_coord(cell["coord"])
         grid.set_cell_status(coord, CellStatus[cell["status"]])
 
     for smoke in grid_data["smoke"]:
-        coord = _deserialize_coordinate_from_dict(smoke["coord"])
-        grid.set_smoke_density(coord, float(smoke["density"]))
+        coord = checked_coord(smoke["coord"])
+        grid.set_smoke_density(coord, _checked_number(smoke["density"], "smoke density", 0, 1))
 
     engine = SimulationEngine(grid=grid)
+    engine.scenario_metadata = scenario["metadata"]
     engine.sensor_config = _deserialize_sensor_config(scenario["perception"])
 
     casualties_by_id: dict[str, Casualty] = {}
     for casualty_data in scenario["casualties"]:
         casualty = Casualty(
             id=casualty_data["id"],
-            coord=_deserialize_coordinate_from_dict(casualty_data["coord"]),
-            health=float(casualty_data["health"]),
-            decay_rate=float(casualty_data["decay_rate"]),
+            coord=checked_coord(casualty_data["coord"]),
+            health=_checked_number(casualty_data["health"], "health", 0, 100),
+            decay_rate=_checked_number(casualty_data["decay_rate"], "decay rate", 0),
             is_covered=bool(casualty_data["is_covered"]),
             triage_state=TriageState[casualty_data["triage_state"]],
             transport_status=TransportStatus(casualty_data["transport_status"]),
@@ -399,13 +455,22 @@ def build_engine_from_scenario_definition(data: ScenarioDefinition) -> Simulatio
         engine.add_casualty(casualty)
         casualties_by_id[casualty.id] = casualty
 
+    carried: set[str] = set()
     for agent_data in scenario["agents"]:
-        payload_casualty_id = agent_data.get("payload_casualty_id")
-        payload = casualties_by_id.get(payload_casualty_id) if payload_casualty_id is not None else None
+        payload_id = agent_data.get("payload_casualty_id")
+        payload = None
+        coord = checked_coord(agent_data["coord"])
+        if payload_id is not None:
+            payload = casualties_by_id.get(payload_id)
+            if payload is None or payload.transport_status != TransportStatus.LOADED:
+                raise ValueError("A carrier payload must reference a loaded casualty")
+            if payload_id in carried or payload.coord != coord:
+                raise ValueError("A loaded casualty must have one carrier at its location")
+            carried.add(payload_id)
         damage_status = agent_data.get("damage_status")
         agent = Agent(
             id=agent_data["id"],
-            coord=_deserialize_coordinate_from_dict(agent_data["coord"]),
+            coord=coord,
             orientation=Orientation[agent_data["orientation"]],
             agent_class=AgentClass[agent_data["agent_class"]],
             busy_ticks_remaining=int(agent_data.get("busy_ticks_remaining", 0)),
@@ -414,13 +479,19 @@ def build_engine_from_scenario_definition(data: ScenarioDefinition) -> Simulatio
         )
         engine.add_agent(agent)
 
+    if any(c.transport_status == TransportStatus.LOADED and c.id not in carried
+           for c in casualties_by_id.values()):
+        raise ValueError("A loaded casualty must have a carrier")
+
     for building_data in scenario["buildings"]:
+        if not isinstance(building_data.get("cells"), list):
+            raise TypeError("Building cells must be an array")
         cells: dict[tuple[int, int, int], BuildingCell] = {}
         for cell_data in building_data.get("cells", []):
-            coord = _deserialize_coordinate_from_dict(cell_data["coord"])
+            coord = checked_coord(cell_data["coord"])
             cell = BuildingCell(
                 coord=coord,
-                integrity=float(cell_data["integrity"]),
+                integrity=_checked_number(cell_data["integrity"], "building integrity", 0, 1),
                 collapsed=bool(cell_data["collapsed"]),
             )
             cells[(coord.x, coord.y, coord.z)] = cell
@@ -430,6 +501,13 @@ def build_engine_from_scenario_definition(data: ScenarioDefinition) -> Simulatio
     engine.zones = list(scenario.get("zones", []))
     engine.temporal_constraint = scenario["objectives"].get("temporal_constraint")
     return engine
+
+
+def _checked_number(value: object, name: str, minimum: float, maximum: float = float("inf")) -> float:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not minimum <= value <= maximum or not isfinite(value)):
+        raise ValueError(f"Invalid {name}")
+    return float(value)
 
 
 def _serialize_coordinate(coord: Coordinate) -> dict[str, int]:
@@ -449,6 +527,7 @@ def _serialize_sensor_config(config: SensorConfig) -> dict[str, object]:
         "regime": config.regime.value,
         "range": config.max_range,
         "cone_angle_degrees": config.cone_angle_degrees,
+        "uav_downward_range": config.uav_downward_range,
     }
 
 
@@ -464,14 +543,15 @@ def _deserialize_sensor_config(raw: object) -> SensorConfig:
         raise ValueError(f"perception.regime must be one of: {choices}") from exc
     max_range = raw.get("range", 4)
     angle = raw.get("cone_angle_degrees", 90.0)
-    if isinstance(max_range, bool) or not isinstance(max_range, int) or max_range < 1:
-        raise ValueError("perception.range must be a positive integer")
+    if isinstance(max_range, bool) or not isinstance(max_range, int) or not 1 <= max_range <= 50:
+        raise ValueError("perception.range must be an integer between 1 and 50")
     if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not 0 < angle <= 360:
         raise ValueError("perception.cone_angle_degrees must be in (0, 360]")
     return SensorConfig(
         regime=regime,
         max_range=max_range,
         cone_angle_degrees=float(angle),
+        uav_downward_range=raw.get("uav_downward_range", 1),
     )
 
 

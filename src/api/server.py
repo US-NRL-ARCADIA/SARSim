@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from threading import RLock
+from typing import Any, ParamSpec, TypeVar
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -22,6 +25,7 @@ from src.api.serializers import (
     zones_from_engine,
 )
 from src.api.state import (
+    export_active_scenario,
     get_engine,
     load_engine_from_scenario_file,
     reset_active_scenario,
@@ -32,6 +36,7 @@ from src.core.actions import EngineAction, EngineActionType
 from src.core.engine import SimulationEngine
 from src.core.grid import Coordinate, SpatialGrid
 from src.rl import TrainingConfig, TrainingManager, backend_status, list_checkpoints
+from src.utils.bundled_scenarios import mission_keys, read_mission
 from src.utils.generator import generate_scenario
 from src.utils.serializer import (
     ScenarioDefinition,
@@ -53,10 +58,24 @@ from .models import (
 
 app = FastAPI(title="SARSim API")
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = PACKAGE_ROOT.parent
 UI_DIR = PACKAGE_ROOT / "ui"
-SCENARIO_DIR = PROJECT_ROOT / "editor"
 training_manager = TrainingManager()
+
+
+# Synchronous FastAPI handlers run in a thread pool. Each request must
+# finish reading or changing the single live mission before the next one starts.
+_mission_lock = RLock()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _with_mission(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    @wraps(fn)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _mission_lock:
+            return fn(*args, **kwargs)
+
+    return run
 
 
 _API_TO_ENGINE_ACTION_TYPE = {
@@ -81,9 +100,16 @@ def health() -> dict[str, str]:
 
 
 @app.get("/state", response_model=StateSnapshotModel)
+@_with_mission
 def get_state() -> StateSnapshotModel:
     engine = get_engine()
     return StateSnapshotModel(
+        scenario_name=(
+            str(engine.scenario_metadata.get("name") or "Untitled mission")
+            if engine.scenario_metadata else None
+        ),
+        setting=str(engine.scenario_metadata.get("setting", "")),
+        rescued_count=engine.rescued_count,
         tick=engine.current_tick,
         temporal_constraint=temporal_constraint_from_engine(engine),
         ended=engine.ended,
@@ -100,6 +126,7 @@ def get_state() -> StateSnapshotModel:
     )
 
 @app.post("/step", response_model=StateSnapshotModel)
+@_with_mission
 def step(req: StepRequest) -> StateSnapshotModel:
     engine = get_engine()
     for _ in range(req.ticks):
@@ -109,6 +136,7 @@ def step(req: StepRequest) -> StateSnapshotModel:
     return get_state()
 
 @app.post("/actions")
+@_with_mission
 def queue_actions(req: QueueActionsRequest) -> dict[str, str]:
     engine = get_engine()
     if engine.ended:
@@ -136,23 +164,31 @@ def queue_actions(req: QueueActionsRequest) -> dict[str, str]:
 @app.websocket("/events/stream")
 async def events_stream(ws: WebSocket) -> None:
     engine = get_engine()
+    cursor = len(engine.events)
     await ws.accept()
-    last_index = len(engine.events)
     try:
         while True:
-            # Send any new events
-            if len(engine.events) > last_index:
-                new_events = engine.events[last_index:]
-                for e in new_events:
-                    await ws.send_json(event_to_model(e).model_dump())
-                last_index = len(engine.events)
-            # Small sleep to avoid busy-loop; for real-time you might sync with ticks.
-            await asyncio.sleep(0.1)
+            current = get_engine()
+            if current is not engine:
+                engine, cursor = current, 0
+            # Advance by the slice actually delivered. More events may arrive
+            # while sending this batch to a slow client.
+            batch = engine.events[cursor:]
+            for event in batch:
+                await ws.send_json(event_to_model(event).model_dump())
+            cursor += len(batch)
+            try:
+                message = await asyncio.wait_for(ws.receive(), timeout=0.1)
+            except TimeoutError:
+                continue
+            if message["type"] == "websocket.disconnect":
+                return
     except WebSocketDisconnect:
         return
 
 
 @app.post("/init/dev")
+@_with_mission
 def init_dev() -> dict[str, str]:
     engine = SimulationEngine(grid=SpatialGrid(N=10, Z=3))
     seed_dev_scenario(engine)
@@ -171,12 +207,10 @@ def init_dev() -> dict[str, str]:
 def list_scenarios() -> list[dict[str, str]]:
     """List bundled scenario definitions available to the browser workspace."""
     scenarios: list[dict[str, str]] = []
-    for path in sorted(SCENARIO_DIR.glob("*.json")):
+    for key in mission_keys():
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(payload, dict) or not isinstance(payload.get("grid"), dict):
+            payload = read_mission(key)
+        except (OSError, ValueError):
             continue
         metadata = payload.get("metadata")
         if not isinstance(metadata, dict):
@@ -191,8 +225,8 @@ def list_scenarios() -> list[dict[str, str]]:
         )
         scenarios.append(
             {
-                "name": str(raw_name) if raw_name else path.stem.replace("_", " ").title(),
-                "path": f"editor/{path.name}",
+                "name": str(raw_name) if raw_name else Path(key).stem.replace("_", " ").title(),
+                "path": key,
                 "description": str(raw_description) if raw_description else "",
                 "sensor_regime": sensor_regime,
             }
@@ -214,10 +248,12 @@ def training_status() -> dict[str, object]:
 @app.post("/training/start")
 def start_training(req: TrainingStartRequest) -> dict[str, object]:
     config = TrainingConfig(
+        algorithm=req.algorithm,
         name=req.name,
         episodes=req.episodes,
         max_steps=req.max_steps,
         grid_size=req.grid_size,
+        min_grid_size=req.min_grid_size,
         seed=req.seed,
         hidden_size=req.hidden_size,
         batch_size=req.batch_size,
@@ -248,6 +284,7 @@ def activate_trained_agent(name: str) -> dict[str, Any]:
 
 
 @app.post("/agents/step")
+@_with_mission
 def step_trained_agent() -> dict[str, object]:
     engine = get_engine()
     if engine.ended:
@@ -277,6 +314,7 @@ def generate_authored_scenario(req: GenerateScenarioRequest) -> ScenarioDefiniti
 
 
 @app.post("/scenario/load")
+@_with_mission
 def load_scenario(req: LoadScenarioRequest) -> dict[str, str]:
     candidate = _build_scenario(req.scenario)
     set_active_scenario(candidate, req.scenario)
@@ -297,31 +335,24 @@ def validate_scenario(req: LoadScenarioRequest) -> dict[str, int | str]:
 
 
 @app.get("/scenario/current")
+@_with_mission
 def current_scenario() -> dict[str, object]:
     """Export the active simulation as an editable scenario definition."""
-    engine = get_engine()
-    objectives: dict[str, object] = {}
-    if engine.temporal_constraint is not None:
-        objectives["temporal_constraint"] = dict(engine.temporal_constraint)
-    return serialize_scenario_definition(
-        engine,
-        metadata={"name": "Active SARSim scenario"},
-        zones=engine.zones,
-        scheduled_events=engine.scheduled_events,
-        objectives=objectives,
-    )
+    return export_active_scenario()
 
 
 @app.post("/scenario/load-from-path")
+@_with_mission
 def load_scenario_from_path(req: LoadScenarioFromPathRequest) -> dict[str, str]:
     try:
         load_engine_from_scenario_file(req.filepath)
-    except (IndexError, KeyError, TypeError, ValueError) as exc:
+    except (IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
     return {"status": "ok"}
 
 
 @app.post("/scenario/reset")
+@_with_mission
 def reset_scenario() -> dict[str, str]:
     """Restore the active scenario to the exact state in which it was loaded."""
     try:
@@ -334,11 +365,12 @@ def reset_scenario() -> dict[str, str]:
 def _build_scenario(scenario: ScenarioDefinition) -> SimulationEngine:
     try:
         return build_engine_from_scenario_definition(scenario)
-    except (IndexError, KeyError, TypeError, ValueError) as exc:
+    except (IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid scenario: {exc}") from exc
 
 
 @app.get("/telemetry", response_model=list[TelemetryFrameModel])
+@_with_mission
 def get_telemetry() -> list[TelemetryFrameModel]:
     engine = get_engine()
     return [
@@ -348,6 +380,7 @@ def get_telemetry() -> list[TelemetryFrameModel]:
 
 
 @app.post("/reset")
+@_with_mission
 def reset() -> dict[str, str]:
     """Reset the simulation and clear all state and events."""
     reset_engine()
