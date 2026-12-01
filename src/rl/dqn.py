@@ -28,9 +28,9 @@ try:
     from mlx import nn
     from mlx import optimizers as optim
 except ImportError:  # MLX is intentionally platform-gated in pyproject.toml.
-    mx = None  # type: ignore[assignment]
-    nn = None  # type: ignore[assignment]
-    optim = None  # type: ignore[assignment]
+    MLX_AVAILABLE = False
+else:
+    MLX_AVAILABLE = True
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -71,7 +71,7 @@ class CheckpointMetadata:
 
 def backend_status() -> dict[str, object]:
     """Describe the accelerated backend without failing on non-Apple hosts."""
-    if mx is None:
+    if not MLX_AVAILABLE:
         return {
             "available": False,
             "backend": "unavailable",
@@ -251,7 +251,7 @@ def controlled_ugv(engine: SimulationEngine) -> Agent | None:
     )
 
 
-if nn is not None:
+if MLX_AVAILABLE:
 
     class QNetwork(nn.Module):
         def __init__(self, input_size: int, hidden_size: int, action_count: int) -> None:
@@ -336,7 +336,7 @@ class DQNPolicy:
         observation_contract: str = OBSERVATION_CONTRACT,
         grid_size: int | None = None,
     ) -> None:
-        if mx is None or nn is None:
+        if not MLX_AVAILABLE:
             raise RuntimeError("MLX is not available; training requires Apple Silicon")
         self.observation_contract = observation_contract
         self.grid_size = grid_size
@@ -687,6 +687,6 @@ def _building_at(engine: SimulationEngine, coord: Coordinate) -> bool:
 
 
 def require_training_modules() -> tuple[Any, Any, Any]:
-    if mx is None or nn is None or optim is None:
+    if not MLX_AVAILABLE:
         raise RuntimeError("MLX training backend is unavailable on this host")
     return mx, nn, optim
