@@ -69,7 +69,7 @@ class QueueActionsRequest(BaseModel):
 
 
 class StepRequest(BaseModel):
-    ticks: int = Field(default=1, ge=1)
+    ticks: int = Field(default=1, ge=1, le=1000)
 
 
 class ObservationSampleModel(BaseModel):

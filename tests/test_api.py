@@ -907,3 +907,8 @@ def test_overlapping_step_requests_return_their_own_tick(monkeypatch: pytest.Mon
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(request_step) for _ in range(2)]
         assert sorted(job.result(timeout=5) for job in jobs) == [1, 2]
+
+
+def test_step_rejects_excessive_tick_count() -> None:
+    response = client.post("/step", json={"ticks": 1001})
+    assert response.status_code == 422

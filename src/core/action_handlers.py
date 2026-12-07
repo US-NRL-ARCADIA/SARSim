@@ -223,21 +223,37 @@ def _require_casualty(
     action: EngineAction,
 ) -> Casualty | None:
     if action.target_casualty_id is None:
-        action.failed = True
-        action.failure_reason = "MISSING_TARGET_CASUALTY"
+        _fail_action(
+            engine,
+            action,
+            "MISSING_TARGET_CASUALTY",
+            f"Action {action.action_id} is missing target_casualty_id.",
+            actor_id=action.actor_id,
+        )
         return None
     casualty = engine.casualties.get(action.target_casualty_id)
     if casualty is None:
-        action.failed = True
-        action.failure_reason = "CASUALTY_NOT_FOUND"
+        _fail_action(
+            engine,
+            action,
+            "CASUALTY_NOT_FOUND",
+            f"Casualty {action.target_casualty_id} not found for action {action.action_id}.",
+            actor_id=action.actor_id,
+            payload={"casualty_id": action.target_casualty_id},
+        )
         return None
     return casualty
 
 
 def _require_coord(engine: SimulationEngine, action: EngineAction) -> Coordinate | None:
     if action.target_coord is None:
-        action.failed = True
-        action.failure_reason = "MISSING_TARGET_COORD"
+        _fail_action(
+            engine,
+            action,
+            "MISSING_TARGET_COORD",
+            f"Action {action.action_id} is missing target_coord.",
+            actor_id=action.actor_id,
+        )
         return None
     return action.target_coord
 

@@ -37,3 +37,36 @@ def test_stream_keeps_events_appended_during_send_and_follows_reset() -> None:
         asyncio.run(run())
     finally:
         reset_engine()
+
+
+def test_stream_handles_bounded_event_buffer_trimming() -> None:
+    async def run() -> None:
+        engine = reset_engine()
+        engine.max_events = 2
+        socket = AsyncMock()
+
+        def on_accept() -> None:
+            for idx in range(4):
+                engine.log_event(EventType.ACTION_COMPLETED, f"msg-{idx}")
+
+        socket.accept.side_effect = on_accept
+        messages: list[str] = []
+
+        async def send(event: dict) -> None:
+            messages.append(event["message"])
+
+        async def receive() -> dict:
+            if messages == ["msg-2", "msg-3"]:
+                return {"type": "websocket.disconnect"}
+            await asyncio.sleep(1)
+            return {"type": "websocket.receive", "text": ""}
+
+        socket.send_json.side_effect = send
+        socket.receive.side_effect = receive
+        await asyncio.wait_for(events_stream(socket), timeout=2)
+        assert messages == ["msg-2", "msg-3"]
+
+    try:
+        asyncio.run(run())
+    finally:
+        reset_engine()

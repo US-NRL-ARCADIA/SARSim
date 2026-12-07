@@ -40,10 +40,13 @@ class SimulationEngine:
     current_tick: int = 0
     pending_actions: list[EngineAction] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
+    event_offset: int = 0
+    max_events: int = 2000
     scheduled_events: list[dict[str, Any]] = field(default_factory=list)
     agent_beliefs: dict[str, AgentBeliefState] = field(default_factory=dict)
     latest_agent_views: dict[str, AgentView] = field(default_factory=dict)
     telemetry_log: list[dict[str, Any]] = field(default_factory=list)
+    max_telemetry_entries: int = 200
     sensor_config: SensorConfig = field(default_factory=SensorConfig)
     perception_enabled: bool = True
     scenario_metadata: dict[str, Any] = field(default_factory=dict)
@@ -88,6 +91,10 @@ class SimulationEngine:
                 payload=payload,
             )
         )
+        if self.max_events > 0 and len(self.events) > self.max_events:
+            overflow = len(self.events) - self.max_events
+            del self.events[:overflow]
+            self.event_offset += overflow
 
     def queue_action(self, action: EngineAction) -> None:
         """Queue an action to be applied when its start_tick + duration is reached."""
@@ -341,7 +348,8 @@ class SimulationEngine:
                 grid=self.grid,
                 casualties=self.casualties,
                 agent=agent,
-                max_range=4,
+                max_range=self.sensor_config.max_range,
+                cone_angle_degrees=self.sensor_config.cone_angle_degrees,
             )
             view.downward_samples = downward_samples(self, agent)
             self.latest_agent_views[agent.id] = view
@@ -428,5 +436,10 @@ class SimulationEngine:
                     },
                 }
             )
+            if (
+                self.max_telemetry_entries > 0
+                and len(self.telemetry_log) > self.max_telemetry_entries
+            ):
+                del self.telemetry_log[: len(self.telemetry_log) - self.max_telemetry_entries]
 
     

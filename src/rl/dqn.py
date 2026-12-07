@@ -388,11 +388,20 @@ class DQNPolicy:
         safe_name = _safe_checkpoint_name(metadata.name)
         weights_path = AGENTS_DIR / f"{safe_name}.safetensors"
         metadata_path = AGENTS_DIR / f"{safe_name}.json"
-        self.model.save_weights(str(weights_path))
-        metadata_path.write_text(
-            json.dumps(asdict(metadata), indent=2) + "\n",
-            encoding="utf-8",
-        )
+        temp_weights = AGENTS_DIR / f".{safe_name}.tmp.safetensors"
+        temp_metadata = AGENTS_DIR / f"{safe_name}.json.tmp"
+        try:
+            self.model.save_weights(str(temp_weights))
+            temp_metadata.write_text(
+                json.dumps(asdict(metadata), indent=2) + "\n",
+                encoding="utf-8",
+            )
+            temp_weights.replace(weights_path)
+            temp_metadata.replace(metadata_path)
+        except Exception:
+            temp_weights.unlink(missing_ok=True)
+            temp_metadata.unlink(missing_ok=True)
+            raise
         return checkpoint_summary(metadata_path)
 
     @classmethod
