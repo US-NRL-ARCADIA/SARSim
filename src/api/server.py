@@ -163,20 +163,24 @@ def queue_actions(req: QueueActionsRequest) -> dict[str, str]:
 
 @app.websocket("/events/stream")
 async def events_stream(ws: WebSocket) -> None:
-    engine = get_engine()
-    cursor = len(engine.events)
+    with _mission_lock:
+        engine = get_engine()
+        cursor = engine.event_offset + len(engine.events)
     await ws.accept()
     try:
         while True:
-            current = get_engine()
-            if current is not engine:
-                engine, cursor = current, 0
-            # Advance by the slice actually delivered. More events may arrive
-            # while sending this batch to a slow client.
-            batch = engine.events[cursor:]
+            with _mission_lock:
+                current = get_engine()
+                if current is not engine:
+                    engine = current
+                    cursor = engine.event_offset
+                # Advance by the slice actually delivered. More events may arrive
+                # while sending this batch to a slow client.
+                start = max(cursor - engine.event_offset, 0)
+                batch = list(engine.events[start:])
+                cursor = engine.event_offset + start + len(batch)
             for event in batch:
                 await ws.send_json(event_to_model(event).model_dump())
-            cursor += len(batch)
             try:
                 message = await asyncio.wait_for(ws.receive(), timeout=0.1)
             except TimeoutError:

@@ -27,7 +27,6 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ "$(id -u)" -ne 0 ] || die "Do not run this installer with sudo."
-command -v curl >/dev/null 2>&1 || die "curl is required"
 
 is_checkout() {
   [ -f "$1/pyproject.toml" ] && [ -f "$1/src/ui/index.html" ] &&
@@ -42,12 +41,24 @@ if [ -z "$INSTALL_DIR" ]; then
   fi
 fi
 
-if ! command -v uv >/dev/null 2>&1; then
+find_uv() {
+  command -v uv 2>/dev/null && return
+  local dir
+  for dir in "${UV_UNMANAGED_INSTALL:-}" "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+    if [ -n "$dir" ] && [ -x "$dir/uv" ] && [ -f "$dir/uv" ]; then
+      printf '%s\n' "$dir/uv"
+      return
+    fi
+  done
+  return 1
+}
+
+if ! uv_bin=$(find_uv); then
+  command -v curl >/dev/null 2>&1 || die "curl is required to install uv"
   say "Installing uv"
   curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+  uv_bin=$(find_uv) || die "Could not locate uv after installation. Add its bin directory to PATH and retry."
 fi
-command -v uv >/dev/null 2>&1 || die "uv installation completed but uv is not on PATH; open a new shell and retry"
 
 if ! is_checkout "$INSTALL_DIR"; then
   command -v git >/dev/null 2>&1 || die "Git is required to clone SARSim"
@@ -64,10 +75,10 @@ fi
 say "Installing Python 3.12 and locked dependencies with uv"
 cd "$INSTALL_DIR"
 unset VIRTUAL_ENV
-uv sync --frozen --no-dev --python 3.12
+"$uv_bin" sync --frozen --no-dev --python 3.12
 
 say "Verifying SARSim"
-uv run --frozen --no-dev python -c 'import fastapi, gymnasium, numpy, src.core.engine'
+"$uv_bin" run --frozen --no-dev python -c 'import fastapi, gymnasium, numpy, src.core.engine'
 
 cat <<EOF
 

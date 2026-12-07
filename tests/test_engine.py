@@ -726,3 +726,96 @@ def test_tick_collapses_fragile_building_and_emits_event() -> None:
         "building_id": "B_COLLAPSE",
         "coord": {"x": 1, "y": 1, "z": 0},
     }
+
+
+def test_event_and_telemetry_logs_are_bounded() -> None:
+    """Engine should cap retained events and telemetry entries while tracking offset."""
+    engine = _make_engine()
+    engine.max_events = 5
+    engine.max_telemetry_entries = 3
+    agent = Agent(
+        id="A_CAP",
+        coord=Coordinate(x=1, y=1, z=0),
+        orientation=Orientation.NORTH,
+        agent_class=AgentClass.UGV,
+    )
+    engine.add_agent(agent)
+
+    for idx in range(8):
+        engine.log_event(EventType.ACTION_COMPLETED, f"event-{idx}")
+    assert len(engine.events) == 5
+    assert engine.event_offset == 3
+    assert engine.events[0].message == "event-3"
+    assert engine.events[-1].message == "event-7"
+
+    for _ in range(5):
+        engine.tick()
+    assert len(engine.telemetry_log) == 3
+    assert [entry["tick"] for entry in engine.telemetry_log] == [3, 4, 5]
+
+
+def test_observations_respect_sensor_config_range() -> None:
+    """Agent views updated on tick should honor engine.sensor_config.max_range."""
+    from src.core.perception import SensorConfig
+
+    engine = SimulationEngine(grid=SpatialGrid(N=10, Z=2))
+    engine.sensor_config = SensorConfig(max_range=2, cone_angle_degrees=90.0)
+    agent = Agent(
+        id="A_SENSE",
+        coord=Coordinate(x=5, y=5, z=0),
+        orientation=Orientation.NORTH,
+        agent_class=AgentClass.UGV,
+    )
+    engine.add_agent(agent)
+
+    engine.tick()
+
+    view = engine.latest_agent_views["A_SENSE"]
+    assert view.cone_samples
+    assert all(
+        max(abs(sample.coord.x - 5), abs(sample.coord.y - 5)) <= 2
+        for sample in view.cone_samples
+    )
+
+
+def test_missing_action_targets_emit_action_failed_events() -> None:
+    """Missing casualty or coordinate targets should emit ACTION_FAILED events."""
+    engine = _make_engine()
+    agent = Agent(
+        id="A_TARGET",
+        coord=Coordinate(x=1, y=1, z=0),
+        orientation=Orientation.NORTH,
+        agent_class=AgentClass.UGV,
+    )
+    engine.add_agent(agent)
+
+    actions = [
+        EngineAction("act-no-cas", "A_TARGET", EngineActionType.TRIAGE),
+        EngineAction(
+            "act-bad-cas",
+            "A_TARGET",
+            EngineActionType.TRIAGE,
+            target_casualty_id="NO_SUCH_CASUALTY",
+        ),
+        EngineAction("act-no-coord", "A_TARGET", EngineActionType.CLEAR_DEBRIS),
+    ]
+    for action in actions:
+        engine.queue_action(action)
+
+    engine.tick()
+
+    assert [a.failure_reason for a in actions] == [
+        "MISSING_TARGET_CASUALTY",
+        "CASUALTY_NOT_FOUND",
+        "MISSING_TARGET_COORD",
+    ]
+    failed_by_id = {
+        e.payload["action_id"]: e.payload["reason"]
+        for e in engine.events
+        if e.event_type is EventType.ACTION_FAILED and e.payload is not None
+    }
+    assert failed_by_id == {
+        "act-no-cas": "MISSING_TARGET_CASUALTY",
+        "act-bad-cas": "CASUALTY_NOT_FOUND",
+        "act-no-coord": "MISSING_TARGET_COORD",
+    }
